@@ -1,0 +1,6 @@
+{
+  "name": "RupeeFlow",
+  "description": "Minimalist, mobile-first Indian Rupee (INR) personal expense manager with multi-household tracking, dynamic daily safe-to-spend allowance, 6-step manual entry wizard, and Google Sheets webhook sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

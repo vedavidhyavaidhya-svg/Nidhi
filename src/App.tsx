@@ -1,0 +1,1901 @@
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { auth } from './firebase';
+import { AdminDeleteRequestsModal } from './components/AdminDeleteRequestsModal';
+import { BottomNav } from './components/BottomNav';
+import {
+  EntryNotificationModal,
+  type EntryNotificationState,
+} from './components/EntryNotificationModal';
+import { LedgerModule } from './components/LedgerModule';
+import { LoginScreen } from './components/LoginScreen';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { SettingsSheet } from './components/SettingsSheet';
+import { StepAmount } from './components/StepAmount';
+import { StepCategory } from './components/StepCategory';
+import { StepHousehold } from './components/StepHousehold';
+import { StepPayment } from './components/StepPayment';
+import { StepReview } from './components/StepReview';
+import { StepSubCategory } from './components/StepSubCategory';
+import { SummaryChips } from './components/SummaryChips';
+import { TopHeader } from './components/TopHeader';
+import {
+  CATEGORIES,
+  SUB_CATEGORIES,
+  type ActivityActionType,
+  type ActivityLogEntry,
+  type AppModule,
+  type AppSettings,
+  type DeleteRequest,
+  type ExpenseCategory,
+  type ExpenseRecord,
+  type Household,
+  type PaymentMode,
+  type ThemeMode,
+  type UserRole,
+  type WizardDraft,
+  type WizardStep,
+} from './types/expense';
+import {
+  cloudBatchRenameExpenseHomes,
+  cloudClearAllExpenses,
+  cloudCreateActivityLog,
+  cloudCreateDeleteRequest,
+  cloudCreateExpense,
+  cloudDeleteExpense,
+  cloudInviteContributor,
+  cloudRemoveContributorMember,
+  cloudResolveDeleteRequest,
+  cloudRestoreFromBackup,
+  cloudRevokeInvite,
+  cloudSyncMemberUidsAcrossCollections,
+  cloudUpdateExpense,
+  cloudUpdateLedgerConfig,
+  loadUserPreferences,
+  resolveUserLedgerAccess,
+  saveUserPreferences,
+  subscribeToActivityLogs,
+  subscribeToAdminMembersAndInvites,
+  subscribeToDeleteRequests,
+  subscribeToExpenses,
+  subscribeToLedgerWorkspace,
+  type CloudInvite,
+  type CloudMember,
+} from './utils/cloudSync';
+import {
+  computeHomeAllowance,
+  exportExpensesToCSV,
+  formatDateDDMMYYYY,
+  formatEntryDateTime12Hour,
+  formatINR,
+  getLocalDateString,
+  type HomeAllowanceSummary,
+} from './utils/finance';
+import {
+  backupNidhiToGoogleSheet,
+  createNidhiBackupSpreadsheet,
+  getCachedGoogleAccessToken,
+  googleSignInForSheets,
+  googleSignOut,
+  signInWithGoogleApp,
+  verifyLinkedSpreadsheet,
+  type LinkedSpreadsheetInfo,
+} from './utils/googleSheets';
+import { setHapticsEnabled, triggerHaptic } from './utils/haptics';
+import { formatOrdinalDay, generateDueRecurringExpenses } from './utils/recurring';
+import {
+  createActivityLogEntry,
+  downloadLedgerBackup,
+  loadActivityLogs,
+  loadCustomCategories,
+  loadCustomSubCategories,
+  loadDeleteRequests,
+  loadExpenses,
+  loadSettings,
+  parseLedgerBackup,
+  saveActivityLogs,
+  saveCustomCategories,
+  saveCustomSubCategories,
+  saveDeleteRequests,
+  saveExpenses,
+  saveSettings,
+  type CustomSubCategoryMap,
+} from './utils/storage';
+
+type AuthGateStatus = 'loading' | 'signed_out' | 'resolving' | 'authorized' | 'not_invited';
+
+function createInitialDraft(preferredHome: Household): WizardDraft {
+  return {
+    rawAmount: '',
+    category: null,
+    subCategory: '',
+    home: preferredHome,
+    paymentMode: 'UPI',
+    date: getLocalDateString(),
+    note: '',
+  };
+}
+
+export default function App() {
+  // Auth & Cloud Sync Gate state
+  const [authStatus, setAuthStatus] = useState<AuthGateStatus>('loading');
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [authorizedRole, setAuthorizedRole] = useState<UserRole>('contributor');
+  const [isBootstrapAdmin, setIsBootstrapAdmin] = useState(false);
+  const [hasGoogleToken, setHasGoogleToken] = useState(false);
+  const [isSigningInApp, setIsSigningInApp] = useState(false);
+  const [isSigningInSheets, setIsSigningInSheets] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [uninvitedEmail, setUninvitedEmail] = useState<string>('');
+  const [cloudReady, setCloudReady] = useState(false);
+
+  // Cloud workspace roster, members, and invites
+  const [memberUids, setMemberUids] = useState<string[]>([]);
+  const [members, setMembers] = useState<CloudMember[]>([]);
+  const [invites, setInvites] = useState<CloudInvite[]>([]);
+
+  // Core application state (cached locally + live-synced via Firestore)
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => loadExpenses());
+  const [customCategories, setCustomCategories] = useState<string[]>(() => loadCustomCategories());
+  const [customSubs, setCustomSubs] = useState<CustomSubCategoryMap>(() => loadCustomSubCategories());
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() => loadActivityLogs());
+  const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>(() => loadDeleteRequests());
+
+  const [previewTheme, setPreviewTheme] = useState<ThemeMode | null>(null);
+  const [activeModule, setActiveModule] = useState<AppModule>('entry');
+  const [step, setStep] = useState<WizardStep>(1);
+  const [draft, setDraft] = useState<WizardDraft>(() => {
+    const initial = loadSettings();
+    return createInitialDraft(initial.homes[0]?.name || 'Own Home');
+  });
+
+  const [savedRecord, setSavedRecord] = useState<ExpenseRecord | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [deleteRequestsOpen, setDeleteRequestsOpen] = useState(false);
+
+  // Mandatory notification popup queue shown for every created, updated, auto-generated, or requested entry
+  const [entryNotificationQueue, setEntryNotificationQueue] = useState<EntryNotificationState[]>([]);
+  const activeEntryNotification = entryNotificationQueue[0] ?? null;
+
+  const [toast, setToast] = useState<{ message: string; undoRecord?: ExpenseRecord } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const advanceTimerRef = useRef<number | null>(null);
+
+  const settingsRef = useRef(settings);
+  const expensesRef = useRef(expenses);
+  const customCategoriesRef = useRef(customCategories);
+  const customSubsRef = useRef(customSubs);
+  const activityLogsRef = useRef(activityLogs);
+  const deleteRequestsRef = useRef(deleteRequests);
+  const googleUserRef = useRef(googleUser);
+  const memberUidsRef = useRef(memberUids);
+  const lastCheckedDateRef = useRef(getLocalDateString());
+  const prevPendingDeleteCountRef = useRef<number | null>(null);
+
+  // Track per-doc memberUids so Admin automatically backfills newly joined Contributors
+  const expenseMemberMapRef = useRef<Map<string, string[]>>(new Map());
+  const deleteReqMemberMapRef = useRef<Map<string, string[]>>(new Map());
+  const logMemberMapRef = useRef<Map<string, string[]>>(new Map());
+  const recurringCheckedForSessionRef = useRef(false);
+  const lastResolvedUidRef = useRef<string | null>(null);
+
+  settingsRef.current = settings;
+  expensesRef.current = expenses;
+  customCategoriesRef.current = customCategories;
+  customSubsRef.current = customSubs;
+  activityLogsRef.current = activityLogs;
+  deleteRequestsRef.current = deleteRequests;
+  googleUserRef.current = googleUser;
+  memberUidsRef.current = memberUids;
+
+  const effectiveTheme: ThemeMode = previewTheme ?? settings.theme;
+  const isDark = effectiveTheme === 'dark';
+
+  const activeActorName = useMemo(() => {
+    const emailOrName = googleUser?.displayName || googleUser?.email;
+    return emailOrName || settings.activeLogger || 'User';
+  }, [googleUser, settings.activeLogger]);
+
+  const pendingDeleteCount = useMemo(
+    () => deleteRequests.filter((r) => r.status === 'pending').length,
+    [deleteRequests]
+  );
+
+  const allCategories = useMemo(() => {
+    const merged = new Set<string>([...CATEGORIES, ...customCategories]);
+    for (const e of expenses) {
+      if (e.category) merged.add(e.category);
+    }
+    for (const r of settings.recurringExpenses || []) {
+      if (r.category) merged.add(r.category);
+    }
+    return Array.from(merged);
+  }, [customCategories, expenses, settings.recurringExpenses]);
+
+  const showToast = useCallback((message: string, undoRecord?: ExpenseRecord) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ message, undoRecord });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 4500);
+  }, []);
+
+  const reportCloudError = useCallback(
+    (err: unknown, fallbackMessage: string) => {
+      console.error(err);
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('Quota exceeded')) {
+        showToast('Daily cloud sync quota reached. Quota resets tomorrow.');
+      } else {
+        showToast(fallbackMessage);
+      }
+    },
+    [showToast]
+  );
+
+  const appendLog = useCallback(
+    (
+      action: ActivityActionType,
+      title: string,
+      details: string,
+      overrides?: { actor?: string; role?: UserRole }
+    ) => {
+      const user = googleUserRef.current;
+      const actor =
+        overrides?.actor ||
+        user?.displayName ||
+        user?.email ||
+        settingsRef.current.activeLogger ||
+        'User';
+      const role = overrides?.role ?? settingsRef.current.activeRole;
+
+      const entry = createActivityLogEntry({
+        action,
+        title,
+        details,
+        actor,
+        role,
+      });
+
+      setActivityLogs((prev) => [entry, ...prev].slice(0, 1500));
+
+      if (user) {
+        const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [user.uid];
+        void cloudCreateActivityLog(entry, user.uid, uids).catch((err) => {
+          console.error('Failed to sync activity log:', err);
+        });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (advanceTimerRef.current) window.clearTimeout(advanceTimerRef.current);
+    };
+  }, []);
+
+  // Sync <html class="dark"> and theme-color meta tag across both Login and main views
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#0E1515' : '#F3F7F6');
+    }
+  }, [isDark]);
+
+  // Persist local cache mirror
+  useEffect(() => {
+    setHapticsEnabled(settings.hapticsEnabled);
+    saveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    saveExpenses(expenses);
+  }, [expenses]);
+
+  useEffect(() => {
+    saveCustomCategories(customCategories);
+  }, [customCategories]);
+
+  useEffect(() => {
+    saveCustomSubCategories(customSubs);
+  }, [customSubs]);
+
+  useEffect(() => {
+    saveActivityLogs(activityLogs);
+  }, [activityLogs]);
+
+  useEffect(() => {
+    saveDeleteRequests(deleteRequests);
+  }, [deleteRequests]);
+
+  // Resolve Firebase Auth user access against Firestore workspace / invites
+  const resolveAccessForUser = useCallback(
+    async (user: User) => {
+      setAuthStatus('resolving');
+      setAuthError(null);
+      recurringCheckedForSessionRef.current = false;
+
+      try {
+        const access = await resolveUserLedgerAccess(user, {
+          settings: settingsRef.current,
+          expenses: expensesRef.current,
+          customCategories: customCategoriesRef.current,
+          customSubCategories: customSubsRef.current,
+          deleteRequests: deleteRequestsRef.current,
+          activityLogs: activityLogsRef.current,
+        });
+
+        if (access.status === 'not_invited') {
+          lastResolvedUidRef.current = null;
+          setUninvitedEmail(access.email);
+          setAuthStatus('not_invited');
+          return;
+        }
+
+        // Load user's private UI preferences (theme & haptics)
+        let userTheme = settingsRef.current.theme;
+        let userHaptics = settingsRef.current.hapticsEnabled;
+        try {
+          const prefs = await loadUserPreferences(user.uid);
+          if (prefs) {
+            userTheme = prefs.theme;
+            userHaptics = prefs.hapticsEnabled;
+          }
+        } catch {
+          // Keep current local preferences if not set yet
+        }
+
+        lastResolvedUidRef.current = user.uid;
+        memberUidsRef.current = access.memberUids;
+        setMemberUids(access.memberUids);
+        setAuthorizedRole(access.role);
+        setIsBootstrapAdmin(access.isBootstrapAdmin);
+        setSettings((prev) => ({
+          ...prev,
+          activeRole: access.role,
+          activeLogger: user.displayName || user.email || prev.activeLogger,
+          theme: userTheme,
+          hapticsEnabled: userHaptics,
+        }));
+        setAuthStatus('authorized');
+
+        if (access.migratedLocalCount && access.migratedLocalCount > 0) {
+          showToast(`Synced ${access.migratedLocalCount} local entries to Nidhi Cloud`);
+        } else if (access.justJoined) {
+          appendLog(
+            'member_joined',
+            `${user.displayName || user.email || 'Contributor'} joined Nidhi`,
+            `Accepted invite as Contributor (${user.email || ''})`,
+            { actor: user.displayName || user.email || 'Contributor', role: 'contributor' }
+          );
+          showToast('Joined household ledger as Contributor');
+        }
+      } catch (err) {
+        console.error('Access resolution failed:', err);
+        lastResolvedUidRef.current = null;
+        setAuthError(
+          err instanceof Error
+            ? err.message.includes('Quota exceeded')
+              ? 'Daily cloud sync quota reached. Quota resets tomorrow.'
+              : 'Could not connect to Nidhi Cloud. Please try again.'
+            : 'Could not connect to Nidhi Cloud.'
+        );
+        setAuthStatus('signed_out');
+      }
+    },
+    [appendLog, showToast]
+  );
+
+  // Direct Firebase Auth listener (handles app login cleanly without racing Google Sheets popup)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (user) {
+        setGoogleUser(user);
+        setHasGoogleToken(Boolean(getCachedGoogleAccessToken()));
+        if (lastResolvedUidRef.current !== user.uid) {
+          void resolveAccessForUser(user);
+        }
+      } else {
+        lastResolvedUidRef.current = null;
+        setGoogleUser(null);
+        setHasGoogleToken(false);
+        setAuthorizedRole('contributor');
+        setIsBootstrapAdmin(false);
+        setCloudReady(false);
+        setMemberUids([]);
+        setMembers([]);
+        setInvites([]);
+        setAuthStatus('signed_out');
+      }
+    });
+    return unsub;
+  }, [resolveAccessForUser]);
+
+  // Attach real-time Firestore listeners ONLY after user is authenticated & authorized
+  useEffect(() => {
+    if (authStatus !== 'authorized' || !googleUser) return;
+
+    const uid = googleUser.uid;
+    const isAdminUser = authorizedRole === 'admin';
+    setCloudReady(false);
+
+    const onSubError = (err: Error) => {
+      reportCloudError(err, 'Cloud sync interrupted. Check connection.');
+    };
+
+    const unsubWorkspace = subscribeToLedgerWorkspace(
+      (ws) => {
+        setMemberUids(ws.memberUids);
+        setCustomCategories(ws.customCategories);
+        setCustomSubs(ws.customSubCategories);
+        setSettings((prev) => ({
+          ...prev,
+          homes: ws.homes,
+          cycleStartDate: ws.cycleStartDate,
+          cycleEndDate: ws.cycleEndDate,
+          budgetAlertThreshold: ws.budgetAlertThreshold,
+          recurringExpenses: ws.recurringExpenses,
+          googleSheetId: ws.googleSheetId,
+          googleSheetUrl: ws.googleSheetUrl,
+          googleSheetTitle: ws.googleSheetTitle,
+          lastSheetBackupAt: ws.lastSheetBackupAt,
+        }));
+        setCloudReady(true);
+
+        if (isBootstrapAdmin && ws.memberUids.length > 0) {
+          void cloudSyncMemberUidsAcrossCollections(
+            ws.memberUids,
+            expenseMemberMapRef.current,
+            deleteReqMemberMapRef.current,
+            logMemberMapRef.current
+          ).catch((e) => console.error('Member sync error:', e));
+        }
+      },
+      () => {
+        lastResolvedUidRef.current = null;
+        setAuthStatus('not_invited');
+      },
+      onSubError
+    );
+
+    const unsubExpenses = subscribeToExpenses(
+      uid,
+      isBootstrapAdmin,
+      (list, docMemberMap) => {
+        expenseMemberMapRef.current = docMemberMap;
+        setExpenses(list);
+        if (isBootstrapAdmin && memberUidsRef.current.length > 0) {
+          void cloudSyncMemberUidsAcrossCollections(
+            memberUidsRef.current,
+            docMemberMap,
+            deleteReqMemberMapRef.current,
+            logMemberMapRef.current
+          ).catch((e) => console.error('Expense member sync error:', e));
+        }
+      },
+      onSubError
+    );
+
+    const unsubDeleteReqs = subscribeToDeleteRequests(
+      uid,
+      isBootstrapAdmin,
+      (list, docMemberMap) => {
+        deleteReqMemberMapRef.current = docMemberMap;
+        setDeleteRequests(list);
+
+        // Live Admin notification pulse when a new pending delete request arrives from a Contributor
+        const nextPending = list.filter((r) => r.status === 'pending').length;
+        if (
+          isAdminUser &&
+          prevPendingDeleteCountRef.current !== null &&
+          nextPending > prevPendingDeleteCountRef.current
+        ) {
+          triggerHaptic('budgetWarning');
+          showToast('New delete request awaiting Admin approval');
+        }
+        prevPendingDeleteCountRef.current = nextPending;
+
+        if (isBootstrapAdmin && memberUidsRef.current.length > 0) {
+          void cloudSyncMemberUidsAcrossCollections(
+            memberUidsRef.current,
+            expenseMemberMapRef.current,
+            docMemberMap,
+            logMemberMapRef.current
+          ).catch((e) => console.error('Delete request member sync error:', e));
+        }
+      },
+      onSubError
+    );
+
+    const unsubLogs = subscribeToActivityLogs(
+      uid,
+      isBootstrapAdmin,
+      (list, docMemberMap) => {
+        logMemberMapRef.current = docMemberMap;
+        setActivityLogs(list);
+      },
+      onSubError
+    );
+
+    let unsubAdminRoster: (() => void) | null = null;
+    if (isAdminUser) {
+      unsubAdminRoster = subscribeToAdminMembersAndInvites(
+        (mList) => setMembers(mList),
+        (iList) => setInvites(iList),
+        onSubError
+      );
+    }
+
+    return () => {
+      unsubWorkspace();
+      unsubExpenses();
+      unsubDeleteReqs();
+      unsubLogs();
+      unsubAdminRoster?.();
+    };
+  }, [authStatus, authorizedRole, googleUser, isBootstrapAdmin, reportCloudError, showToast]);
+
+  useEffect(() => {
+    const exists = settings.homes.some((h) => h.name === draft.home);
+    if (!exists && settings.homes.length > 0) {
+      setDraft((prev) => ({ ...prev, home: settings.homes[0].name }));
+    }
+  }, [settings.homes, draft.home]);
+
+  const numericAmount = useMemo(() => {
+    const val = parseFloat(draft.rawAmount);
+    return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : 0;
+  }, [draft.rawAmount]);
+
+  const baseAllowance = useMemo(
+    () => computeHomeAllowance(draft.home, expenses, settings),
+    [draft.home, expenses, settings]
+  );
+
+  const activeDraftForMath = useMemo(() => {
+    if (savedRecord || numericAmount <= 0) return undefined;
+    return { amount: numericAmount, home: draft.home, date: draft.date };
+  }, [savedRecord, numericAmount, draft.home, draft.date]);
+
+  const liveAllowance = useMemo(
+    () => computeHomeAllowance(draft.home, expenses, settings, activeDraftForMath),
+    [draft.home, expenses, settings, activeDraftForMath]
+  );
+
+  const step4HomeSummaries = useMemo(() => {
+    const map: Record<string, HomeAllowanceSummary> = {};
+    for (const h of settings.homes) {
+      map[h.name] = computeHomeAllowance(
+        h.name,
+        expenses,
+        settings,
+        numericAmount > 0 ? { amount: numericAmount, home: h.name, date: draft.date } : undefined
+      );
+    }
+    return map;
+  }, [expenses, settings, numericAmount, draft.date]);
+
+  const handleKeypadPress = useCallback((key: string) => {
+    triggerHaptic('keypad');
+    setDraft((prev) => {
+      if (key.startsWith('SET:')) {
+        const val = key.slice(4);
+        return { ...prev, rawAmount: val };
+      }
+
+      const current = prev.rawAmount;
+
+      if (key === '.') {
+        if (current.includes('.')) return prev;
+        return { ...prev, rawAmount: current === '' ? '0.' : `${current}.` };
+      }
+
+      if (!/^\d$/.test(key)) return prev;
+
+      if (current.includes('.')) {
+        const [, dec = ''] = current.split('.');
+        if (dec.length >= 2) return prev;
+        return { ...prev, rawAmount: current + key };
+      }
+
+      if (current === '0') {
+        return { ...prev, rawAmount: key };
+      }
+
+      if (current.length >= 7) return prev;
+
+      return { ...prev, rawAmount: current + key };
+    });
+  }, []);
+
+  const handleBackspace = useCallback(() => {
+    triggerHaptic('backspace');
+    setDraft((prev) => ({
+      ...prev,
+      rawAmount: prev.rawAmount.slice(0, -1),
+    }));
+  }, []);
+
+  const handleClearAmount = useCallback(() => {
+    triggerHaptic('backspace');
+    setDraft((prev) => ({ ...prev, rawAmount: '' }));
+  }, []);
+
+  const advanceToStep = useCallback((targetStep: WizardStep) => {
+    triggerHaptic('stepAdvance');
+    setStep(targetStep);
+  }, []);
+
+  const goBackToStep = useCallback((targetStep: WizardStep) => {
+    triggerHaptic('stepBack');
+    setStep(targetStep);
+  }, []);
+
+  useEffect(() => {
+    if (
+      authStatus !== 'authorized' ||
+      activeModule !== 'entry' ||
+      step !== 1 ||
+      settingsOpen ||
+      deleteRequestsOpen ||
+      savedRecord ||
+      activeEntryNotification
+    ) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key >= '0' && e.key <= '9') {
+        e.preventDefault();
+        handleKeypadPress(e.key);
+      } else if (e.key === '.') {
+        e.preventDefault();
+        handleKeypadPress('.');
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        handleBackspace();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClearAmount();
+      } else if (e.key === 'Enter' && numericAmount > 0) {
+        e.preventDefault();
+        advanceToStep(2);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    authStatus,
+    activeModule,
+    step,
+    settingsOpen,
+    deleteRequestsOpen,
+    savedRecord,
+    activeEntryNotification,
+    numericAmount,
+    handleKeypadPress,
+    handleBackspace,
+    handleClearAmount,
+    advanceToStep,
+  ]);
+
+  const scheduleStepAdvance = (targetStep: WizardStep) => {
+    triggerHaptic('stepAdvance');
+    if (advanceTimerRef.current) window.clearTimeout(advanceTimerRef.current);
+    advanceTimerRef.current = window.setTimeout(() => {
+      setStep(targetStep);
+    }, 130);
+  };
+
+  const handleSelectCategory = (category: ExpenseCategory) => {
+    setDraft((prev) => {
+      const validBuiltIn = SUB_CATEGORIES[category] || [];
+      const validCustom = customSubs[category] || [];
+      const stillValid =
+        prev.category === category ||
+        validBuiltIn.includes(prev.subCategory) ||
+        validCustom.includes(prev.subCategory);
+
+      return {
+        ...prev,
+        category,
+        subCategory: stillValid ? prev.subCategory : '',
+      };
+    });
+    scheduleStepAdvance(3);
+  };
+
+  const handleSelectSubCategory = (subCategory: string) => {
+    setDraft((prev) => ({ ...prev, subCategory }));
+    scheduleStepAdvance(4);
+  };
+
+  const handleAddCustomCategory = (label: string) => {
+    const cleaned = label.trim().slice(0, 40);
+    if (!cleaned) return;
+    const existsAlready = allCategories.some(
+      (cat) => cat.toLowerCase() === cleaned.toLowerCase()
+    );
+    if (existsAlready) return;
+
+    const nextCats = [...customCategories, cleaned].slice(0, 30);
+    setCustomCategories(nextCats);
+    void cloudUpdateLedgerConfig({ customCategories: nextCats }).catch((err) =>
+      reportCloudError(err, 'Could not sync custom category')
+    );
+    appendLog(
+      'custom_category_added',
+      `Added custom category "${cleaned}"`,
+      'Available across expense wizard, filters, and recurring rules'
+    );
+  };
+
+  const handleAddCustomSubCategory = (category: ExpenseCategory, label: string) => {
+    const cleaned = label.trim().slice(0, 60);
+    if (!cleaned) return;
+    const existing = customSubs[category] || [];
+    if (existing.includes(cleaned)) return;
+
+    const nextMap: CustomSubCategoryMap = {
+      ...customSubs,
+      [category]: [...existing, cleaned].slice(0, 30),
+    };
+    setCustomSubs(nextMap);
+    void cloudUpdateLedgerConfig({ customSubCategories: nextMap }).catch((err) =>
+      reportCloudError(err, 'Could not sync custom sub-category')
+    );
+    appendLog(
+      'custom_subcategory_added',
+      `Added custom sub-category "${cleaned}"`,
+      `Category: ${category}`
+    );
+  };
+
+  const handleSelectHome = (home: Household) => {
+    setDraft((prev) => ({ ...prev, home }));
+    scheduleStepAdvance(5);
+  };
+
+  const handleToggleHomeInHeader = () => {
+    if (settings.homes.length <= 1) return;
+    triggerHaptic('selection');
+    const idx = settings.homes.findIndex((h) => h.name === draft.home);
+    const nextIdx = idx >= 0 ? (idx + 1) % settings.homes.length : 0;
+    const nextHome = settings.homes[nextIdx].name;
+    setDraft((prev) => ({
+      ...prev,
+      home: nextHome,
+    }));
+    appendLog('home_switched', `Switched active home to ${nextHome}`, `${draft.home} → ${nextHome}`);
+  };
+
+  const handleJumpToStep = (targetStep: WizardStep) => {
+    if (savedRecord) return;
+    goBackToStep(targetStep);
+  };
+
+  const triggerMandatoryEntryNotification = useCallback(
+    (
+      record: ExpenseRecord,
+      updatedExpenses: ExpenseRecord[],
+      mode: 'created' | 'updated' | 'recurring' | 'delete_requested',
+      activeSettings: AppSettings = settingsRef.current
+    ) => {
+      const updatedAllowance = computeHomeAllowance(record.home, updatedExpenses, activeSettings);
+      const dailyUsagePct =
+        updatedAllowance.startOfDayQuota > 0
+          ? Math.round((updatedAllowance.todaysSpend / updatedAllowance.startOfDayQuota) * 100)
+          : updatedAllowance.todaysSpend > 0
+            ? 100
+            : 0;
+      const exceededOrAlert =
+        mode === 'delete_requested' ||
+        updatedAllowance.dailyAllowance < 0 ||
+        dailyUsagePct >= activeSettings.budgetAlertThreshold ||
+        updatedAllowance.percentUsed >= activeSettings.budgetAlertThreshold;
+
+      triggerHaptic(exceededOrAlert ? 'budgetWarning' : 'saveSuccess');
+      setEntryNotificationQueue((prev) => [
+        ...prev,
+        {
+          record,
+          allowance: updatedAllowance,
+          mode,
+        },
+      ]);
+    },
+    []
+  );
+
+  const runRecurringAutoGeneration = useCallback(
+    (targetSettings: AppSettings, targetExpenses: ExpenseRecord[]) => {
+      const user = googleUserRef.current;
+      if (!user) return false;
+
+      const result = generateDueRecurringExpenses(targetSettings, targetExpenses);
+      if (!result.changed) return false;
+
+      const updatedSettings: AppSettings = {
+        ...targetSettings,
+        recurringExpenses: result.updatedRules,
+      };
+      setSettings(updatedSettings);
+      void cloudUpdateLedgerConfig({ recurringExpenses: result.updatedRules }).catch((err) =>
+        console.error('Failed to sync recurring due date:', err)
+      );
+
+      if (result.generatedEntries.length > 0) {
+        const mergedExpenses = [...result.generatedEntries, ...targetExpenses];
+        setExpenses(mergedExpenses);
+
+        const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [user.uid];
+        let anyAlert = false;
+        const queued: EntryNotificationState[] = result.generatedEntries.map((record) => {
+          void cloudCreateExpense(record, user.uid, uids).catch((err) =>
+            console.error('Failed to sync auto-recurring expense:', err)
+          );
+
+          const updatedAllowance = computeHomeAllowance(record.home, mergedExpenses, updatedSettings);
+          const dailyUsagePct =
+            updatedAllowance.startOfDayQuota > 0
+              ? Math.round((updatedAllowance.todaysSpend / updatedAllowance.startOfDayQuota) * 100)
+              : updatedAllowance.todaysSpend > 0
+                ? 100
+                : 0;
+          if (
+            updatedAllowance.dailyAllowance < 0 ||
+            dailyUsagePct >= updatedSettings.budgetAlertThreshold ||
+            updatedAllowance.percentUsed >= updatedSettings.budgetAlertThreshold
+          ) {
+            anyAlert = true;
+          }
+
+          appendLog(
+            'recurring_auto_logged',
+            `Auto-logged recurring ${formatINR(record.amount)}`,
+            `${record.subCategory} · ${record.category} · ${record.home} · ${formatEntryDateTime12Hour(record)}`
+          );
+
+          return {
+            record,
+            allowance: updatedAllowance,
+            mode: 'recurring',
+          };
+        });
+
+        triggerHaptic(anyAlert ? 'budgetWarning' : 'saveSuccess');
+        setEntryNotificationQueue((prev) => [...prev, ...queued]);
+      }
+
+      return true;
+    },
+    [appendLog]
+  );
+
+  // Run recurring check once cloud workspace is ready, plus on focus & midnight rollover
+  useEffect(() => {
+    if (authStatus !== 'authorized' || !cloudReady) return;
+
+    if (!recurringCheckedForSessionRef.current) {
+      recurringCheckedForSessionRef.current = true;
+      runRecurringAutoGeneration(settingsRef.current, expensesRef.current);
+    }
+
+    const checkIfDue = () => {
+      const todayNow = getLocalDateString();
+      if (todayNow !== lastCheckedDateRef.current) {
+        lastCheckedDateRef.current = todayNow;
+        runRecurringAutoGeneration(settingsRef.current, expensesRef.current);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        lastCheckedDateRef.current = getLocalDateString();
+        runRecurringAutoGeneration(settingsRef.current, expensesRef.current);
+      }
+    };
+
+    const intervalId = window.setInterval(checkIfDue, 60_000);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [authStatus, cloudReady, runRecurringAutoGeneration]);
+
+  const handleSaveExpense = () => {
+    if (!googleUser || numericAmount <= 0 || !draft.category || !draft.subCategory) {
+      triggerHaptic('error');
+      return;
+    }
+
+    const id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const newRecord: ExpenseRecord = {
+      id,
+      amount: numericAmount,
+      category: draft.category,
+      subCategory: draft.subCategory,
+      home: draft.home,
+      paymentMode: draft.paymentMode,
+      date: draft.date,
+      logger: activeActorName,
+      note: draft.note.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextExpenses = [newRecord, ...expenses];
+    setExpenses(nextExpenses);
+    setSavedRecord(newRecord);
+
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+    void cloudCreateExpense(newRecord, googleUser.uid, uids).catch((err) =>
+      reportCloudError(err, 'Could not sync expense to cloud')
+    );
+
+    appendLog(
+      'expense_created',
+      `Added expense ${formatINR(newRecord.amount)}`,
+      `${newRecord.subCategory} · ${newRecord.category} · ${newRecord.home} · ${newRecord.paymentMode}${newRecord.note ? ` · Note: "${newRecord.note}"` : ''} · ${formatEntryDateTime12Hour(newRecord)}`
+    );
+    triggerMandatoryEntryNotification(newRecord, nextExpenses, 'created');
+  };
+
+  const handleLogAnother = () => {
+    triggerHaptic('selection');
+    const keepHome = settings.homes.some((h) => h.name === draft.home)
+      ? draft.home
+      : settings.homes[0]?.name || 'Own Home';
+    setSavedRecord(null);
+    setDraft(createInitialDraft(keepHome));
+    setStep(1);
+    setActiveModule('entry');
+  };
+
+  const handleChangeModule = (nextModule: AppModule) => {
+    if (nextModule === activeModule) return;
+    triggerHaptic('selection');
+    setActiveModule(nextModule);
+    appendLog(
+      'module_switched',
+      nextModule === 'ledger' ? 'Opened Nidhi Ledger' : 'Opened Add Expense wizard',
+      `Switched tab to ${nextModule === 'ledger' ? 'Ledger' : 'Add Expense'}`
+    );
+  };
+
+  const handleSaveSettings = (
+    next: AppSettings,
+    renamedHomes: Array<{ from: string; to: string }>
+  ) => {
+    if (!googleUser) return;
+    const prev = settings;
+    const isAdminUser = prev.activeRole === 'admin';
+    setPreviewTheme(null);
+
+    // Save personal preferences (theme + haptics) for any role
+    if (prev.theme !== next.theme || prev.hapticsEnabled !== next.hapticsEnabled) {
+      void saveUserPreferences(googleUser.uid, {
+        theme: next.theme,
+        hapticsEnabled: next.hapticsEnabled,
+      }).catch((err) => console.error('Failed to save user preferences:', err));
+    }
+
+    if (prev.theme !== next.theme) {
+      appendLog(
+        'theme_changed',
+        `Theme switched to ${next.theme === 'dark' ? 'Dark' : 'Light'} mode`,
+        `${prev.theme} → ${next.theme}`
+      );
+    }
+
+    if (prev.hapticsEnabled !== next.hapticsEnabled) {
+      appendLog(
+        'haptics_toggled',
+        `Haptic feedback turned ${next.hapticsEnabled ? 'On' : 'Off'}`,
+        `${prev.hapticsEnabled ? 'Enabled' : 'Disabled'} → ${next.hapticsEnabled ? 'Enabled' : 'Disabled'}`
+      );
+    }
+
+    if (!isAdminUser) {
+      setSettings((curr) => ({
+        ...curr,
+        theme: next.theme,
+        hapticsEnabled: next.hapticsEnabled,
+      }));
+      triggerHaptic('stepAdvance');
+      showToast('Preferences saved');
+      return;
+    }
+
+    // Admin shared settings diff logging
+    if (prev.budgetAlertThreshold !== next.budgetAlertThreshold) {
+      appendLog(
+        'alert_limit_changed',
+        `Budget alert limit set to ${next.budgetAlertThreshold}%`,
+        `${prev.budgetAlertThreshold}% → ${next.budgetAlertThreshold}%`
+      );
+    }
+
+    if (prev.cycleStartDate !== next.cycleStartDate || prev.cycleEndDate !== next.cycleEndDate) {
+      appendLog(
+        'cycle_dates_changed',
+        'Updated budget cycle dates',
+        `${formatDateDDMMYYYY(prev.cycleStartDate)}–${formatDateDDMMYYYY(prev.cycleEndDate)} → ${formatDateDDMMYYYY(next.cycleStartDate)}–${formatDateDDMMYYYY(next.cycleEndDate)}`
+      );
+    }
+
+    const prevHomesById = new Map(prev.homes.map((h) => [h.id, h]));
+    const nextHomesById = new Map(next.homes.map((h) => [h.id, h]));
+
+    for (const h of next.homes) {
+      const old = prevHomesById.get(h.id);
+      if (!old) {
+        appendLog(
+          'home_added',
+          `Added home "${h.name}"`,
+          `Monthly budget: ${formatINR(h.monthlyBudget)}`
+        );
+      } else {
+        if (old.name !== h.name) {
+          appendLog('home_renamed', `Renamed home "${old.name}"`, `${old.name} → ${h.name}`);
+        }
+        if (old.monthlyBudget !== h.monthlyBudget) {
+          appendLog(
+            'budget_changed',
+            `Updated ${h.name} monthly budget`,
+            `${formatINR(old.monthlyBudget)} → ${formatINR(h.monthlyBudget)}`
+          );
+        }
+      }
+    }
+    for (const old of prev.homes) {
+      if (!nextHomesById.has(old.id)) {
+        appendLog(
+          'home_removed',
+          `Removed home "${old.name}"`,
+          `Previous budget: ${formatINR(old.monthlyBudget)}`
+        );
+      }
+    }
+
+    const prevRecById = new Map((prev.recurringExpenses || []).map((r) => [r.id, r]));
+    const nextRecById = new Map((next.recurringExpenses || []).map((r) => [r.id, r]));
+
+    for (const r of next.recurringExpenses || []) {
+      const old = prevRecById.get(r.id);
+      if (!old) {
+        appendLog(
+          'recurring_added',
+          `Added recurring "${r.title}" (${formatINR(r.amount)})`,
+          `${r.home} · Every ${formatOrdinalDay(r.dayOfMonth)} · ${r.subCategory}`
+        );
+      } else if (
+        old.enabled !== r.enabled &&
+        old.amount === r.amount &&
+        old.dayOfMonth === r.dayOfMonth &&
+        old.title === r.title
+      ) {
+        appendLog(
+          'recurring_toggled',
+          `${r.enabled ? 'Resumed' : 'Paused'} recurring "${r.title}"`,
+          `${r.home} · ${formatINR(r.amount)} on every ${formatOrdinalDay(r.dayOfMonth)}`
+        );
+      } else if (
+        old.title !== r.title ||
+        old.amount !== r.amount ||
+        old.dayOfMonth !== r.dayOfMonth ||
+        old.home !== r.home ||
+        old.category !== r.category ||
+        old.subCategory !== r.subCategory ||
+        old.paymentMode !== r.paymentMode ||
+        old.note !== r.note ||
+        old.enabled !== r.enabled
+      ) {
+        appendLog(
+          'recurring_updated',
+          `Updated recurring "${r.title}"`,
+          `${formatINR(r.amount)} · ${r.home} · Every ${formatOrdinalDay(r.dayOfMonth)}`
+        );
+      }
+    }
+    for (const old of prev.recurringExpenses || []) {
+      if (!nextRecById.has(old.id)) {
+        appendLog(
+          'recurring_deleted',
+          `Deleted recurring "${old.title}"`,
+          `${formatINR(old.amount)} · ${old.home}`
+        );
+      }
+    }
+
+    let updatedExpenses = expenses;
+    if (renamedHomes.length > 0) {
+      const renameMap = new Map(renamedHomes.map((r) => [r.from, r.to]));
+      const cloudUpdates: Array<{ id: string; nextHome: string }> = [];
+      updatedExpenses = expenses.map((e) => {
+        const updatedHome = renameMap.get(e.home);
+        if (updatedHome) {
+          cloudUpdates.push({ id: e.id, nextHome: updatedHome });
+          return { ...e, home: updatedHome };
+        }
+        return e;
+      });
+      setExpenses(updatedExpenses);
+      void cloudBatchRenameExpenseHomes(cloudUpdates).catch((err) =>
+        reportCloudError(err, 'Could not sync renamed home on all entries')
+      );
+      setDraft((prevDraft) => {
+        const renamed = renameMap.get(prevDraft.home);
+        const nextHome = renamed
+          ? renamed
+          : next.homes.some((h) => h.name === prevDraft.home)
+            ? prevDraft.home
+            : next.homes[0]?.name || 'Own Home';
+        return { ...prevDraft, home: nextHome };
+      });
+    } else {
+      setDraft((prevDraft) => ({
+        ...prevDraft,
+        home: next.homes.some((h) => h.name === prevDraft.home)
+          ? prevDraft.home
+          : next.homes[0]?.name || 'Own Home',
+      }));
+    }
+
+    void cloudUpdateLedgerConfig({
+      homes: next.homes,
+      cycleStartDate: next.cycleStartDate,
+      cycleEndDate: next.cycleEndDate,
+      budgetAlertThreshold: next.budgetAlertThreshold,
+      recurringExpenses: next.recurringExpenses,
+    }).catch((err) => reportCloudError(err, 'Could not sync settings to cloud'));
+
+    const generated = runRecurringAutoGeneration(next, updatedExpenses);
+    if (!generated) {
+      setSettings(next);
+      triggerHaptic('stepAdvance');
+    }
+
+    showToast('Settings saved & synced');
+  };
+
+  const handleUpdateExpense = (updated: ExpenseRecord) => {
+    const previous = expenses.find((e) => e.id === updated.id);
+    const nextExpenses = expenses.map((e) => (e.id === updated.id ? updated : e));
+    setExpenses(nextExpenses);
+
+    void cloudUpdateExpense(updated).catch((err) =>
+      reportCloudError(err, 'Could not sync expense update')
+    );
+
+    const changes: string[] = [];
+    if (previous) {
+      if (previous.amount !== updated.amount) {
+        changes.push(`Amount ${formatINR(previous.amount)} → ${formatINR(updated.amount)}`);
+      }
+      if (previous.category !== updated.category || previous.subCategory !== updated.subCategory) {
+        changes.push(
+          `${previous.category}/${previous.subCategory} → ${updated.category}/${updated.subCategory}`
+        );
+      }
+      if (previous.home !== updated.home) changes.push(`Home ${previous.home} → ${updated.home}`);
+      if (previous.paymentMode !== updated.paymentMode) {
+        changes.push(`Mode ${previous.paymentMode} → ${updated.paymentMode}`);
+      }
+      if (previous.date !== updated.date) {
+        changes.push(`Date ${formatDateDDMMYYYY(previous.date)} → ${formatDateDDMMYYYY(updated.date)}`);
+      }
+      if (previous.note !== updated.note) {
+        changes.push(`Note "${previous.note || 'none'}" → "${updated.note || 'none'}"`);
+      }
+    }
+
+    appendLog(
+      'expense_updated',
+      `Edited entry ${formatINR(updated.amount)} (${updated.subCategory})`,
+      changes.length > 0 ? changes.join(' · ') : `${updated.home} · ${formatEntryDateTime12Hour(updated)}`
+    );
+    triggerMandatoryEntryNotification(updated, nextExpenses, 'updated');
+  };
+
+  const handleDeleteExpense = (id: string) => {
+    if (settings.activeRole !== 'admin') return;
+    const target = expenses.find((e) => e.id === id);
+    const pendingIds = deleteRequests
+      .filter((r) => r.expenseId === id && r.status === 'pending')
+      .map((r) => r.id);
+
+    setExpenses((prev) => prev.filter((e) => e.id !== id));
+    setDeleteRequests((prev) =>
+      prev.map((r) =>
+        r.expenseId === id && r.status === 'pending'
+          ? { ...r, status: 'approved', resolvedAt: new Date().toISOString(), resolvedBy: activeActorName }
+          : r
+      )
+    );
+
+    void cloudDeleteExpense(id, pendingIds, activeActorName).catch((err) =>
+      reportCloudError(err, 'Could not delete expense in cloud')
+    );
+
+    triggerHaptic('delete');
+    if (target) {
+      appendLog(
+        'expense_deleted',
+        `Deleted entry ${formatINR(target.amount)}`,
+        `${target.subCategory} · ${target.category} · ${target.home} · ${formatEntryDateTime12Hour(target)}`
+      );
+      showToast(`Deleted ${formatINR(target.amount)} (${target.subCategory})`, target);
+    }
+  };
+
+  const handleRequestDeleteExpense = (record: ExpenseRecord, reason: string) => {
+    if (!googleUser) return;
+    const alreadyPending = deleteRequests.some(
+      (r) => r.expenseId === record.id && r.status === 'pending'
+    );
+    if (alreadyPending) {
+      showToast('Delete request already pending Admin approval');
+      return;
+    }
+
+    const reqId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `delreq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const newRequest: DeleteRequest = {
+      id: reqId,
+      expenseId: record.id,
+      expenseSnapshot: record,
+      requestedBy: activeActorName,
+      requestedByRole: settings.activeRole,
+      reason,
+      requestedAt: new Date().toISOString(),
+      status: 'pending',
+    };
+
+    setDeleteRequests((prev) => [newRequest, ...prev]);
+
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+    void cloudCreateDeleteRequest(newRequest, googleUser.uid, uids).catch((err) =>
+      reportCloudError(err, 'Could not send delete request to Admin')
+    );
+
+    appendLog(
+      'delete_requested',
+      `Requested Admin to delete ${formatINR(record.amount)}`,
+      `${record.subCategory} · ${record.home}${reason ? ` · Reason: "${reason}"` : ''}`
+    );
+    triggerMandatoryEntryNotification(record, expenses, 'delete_requested');
+  };
+
+  const handleApproveDeleteRequest = (requestId: string) => {
+    if (settings.activeRole !== 'admin') return;
+    const req = deleteRequests.find((r) => r.id === requestId);
+    if (!req) return;
+
+    setExpenses((prev) => prev.filter((e) => e.id !== req.expenseId));
+    setDeleteRequests((prev) =>
+      prev.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: 'approved',
+              resolvedAt: new Date().toISOString(),
+              resolvedBy: activeActorName,
+            }
+          : r
+      )
+    );
+
+    void cloudResolveDeleteRequest(requestId, 'approved', activeActorName, req.expenseId).catch(
+      (err) => reportCloudError(err, 'Could not approve delete request in cloud')
+    );
+
+    appendLog(
+      'delete_approved',
+      `Approved delete request (${formatINR(req.expenseSnapshot.amount)})`,
+      `Deleted ${req.expenseSnapshot.subCategory} · ${req.expenseSnapshot.home} (requested by ${req.requestedBy})`
+    );
+    showToast(`Approved & deleted ${formatINR(req.expenseSnapshot.amount)}`);
+  };
+
+  const handleRejectDeleteRequest = (requestId: string) => {
+    if (settings.activeRole !== 'admin') return;
+    const req = deleteRequests.find((r) => r.id === requestId);
+    if (!req) return;
+
+    setDeleteRequests((prev) =>
+      prev.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: 'rejected',
+              resolvedAt: new Date().toISOString(),
+              resolvedBy: activeActorName,
+            }
+          : r
+      )
+    );
+
+    void cloudResolveDeleteRequest(requestId, 'rejected', activeActorName).catch((err) =>
+      reportCloudError(err, 'Could not update delete request in cloud')
+    );
+
+    appendLog(
+      'delete_rejected',
+      `Rejected delete request (${formatINR(req.expenseSnapshot.amount)})`,
+      `Kept ${req.expenseSnapshot.subCategory} · ${req.expenseSnapshot.home} (requested by ${req.requestedBy})`
+    );
+    showToast(`Kept entry (${formatINR(req.expenseSnapshot.amount)})`);
+  };
+
+  const handleUndoDelete = () => {
+    if (!toast?.undoRecord || !googleUser) return;
+    const restored = toast.undoRecord;
+    triggerHaptic('selection');
+    setExpenses((prev) => {
+      if (prev.some((e) => e.id === restored.id)) return prev;
+      return [restored, ...prev].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    });
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+    void cloudCreateExpense(restored, googleUser.uid, uids).catch((err) =>
+      reportCloudError(err, 'Could not restore entry in cloud')
+    );
+    appendLog(
+      'expense_restored',
+      `Restored deleted entry ${formatINR(restored.amount)}`,
+      `${restored.subCategory} · ${restored.home}`
+    );
+    setToast(null);
+  };
+
+  const handleExportCSV = () => {
+    exportExpensesToCSV(expenses);
+    appendLog('csv_exported', 'Exported Ledger CSV', `${expenses.length} entries exported`);
+  };
+
+  const handleBackupJSON = () => {
+    downloadLedgerBackup(
+      settings,
+      expenses,
+      customCategories,
+      customSubs,
+      activityLogs,
+      deleteRequests
+    );
+    appendLog(
+      'json_backed_up',
+      'Downloaded JSON backup',
+      `${expenses.length} entries · ${activityLogs.length} logs`
+    );
+  };
+
+  const handleRestoreJSON = (jsonText: string) => {
+    if (!googleUser || settings.activeRole !== 'admin') return;
+    const backup = parseLedgerBackup(jsonText);
+    if (!backup) {
+      triggerHaptic('error');
+      showToast('Invalid backup file.');
+      return;
+    }
+    const existingIds = expenses.map((e) => e.id);
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+    void cloudRestoreFromBackup(backup, googleUser.uid, uids, existingIds)
+      .then(() => {
+        triggerHaptic('saveSuccess');
+        appendLog(
+          'json_restored',
+          `Restored JSON backup (${backup.expenses.length} entries)`,
+          'Synced restored settings, homes, recurring bills, and entries to Nidhi Cloud'
+        );
+        showToast(`Restored ${backup.expenses.length} ledger entries to cloud`);
+      })
+      .catch((err) => reportCloudError(err, 'Could not restore backup to cloud'));
+  };
+
+  const handleClearAllExpenses = () => {
+    if (settings.activeRole !== 'admin') return;
+    const count = expenses.length;
+    const expIds = expenses.map((e) => e.id);
+    const pendingReqIds = deleteRequests
+      .filter((r) => r.status === 'pending')
+      .map((r) => r.id);
+
+    triggerHaptic('delete');
+    setExpenses([]);
+    void cloudClearAllExpenses(expIds, pendingReqIds, activeActorName).catch((err) =>
+      reportCloudError(err, 'Could not clear ledger in cloud')
+    );
+    appendLog('ledger_cleared', 'Cleared all ledger entries', `Removed ${count} entries`);
+    showToast('Cleared all ledger entries');
+  };
+
+  // App Sign-In & Sign-Out handlers
+  const handleAppGoogleSignIn = async () => {
+    setIsSigningInApp(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleApp();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError('Could not complete Google Sign-In. Please allow popups and try again.');
+      }
+    } finally {
+      setIsSigningInApp(false);
+    }
+  };
+
+  const handleAppSignOut = async () => {
+    const prevEmail = googleUser?.email || 'Google account';
+    if (authStatus === 'authorized') {
+      appendLog('google_signed_out', 'Signed out of Nidhi', prevEmail);
+    }
+    lastResolvedUidRef.current = null;
+    setSettingsOpen(false);
+    setDeleteRequestsOpen(false);
+    await googleSignOut();
+    setGoogleUser(null);
+    setHasGoogleToken(false);
+    setAuthStatus('signed_out');
+  };
+
+  // Admin Member & Invite management
+  const handleInviteContributor = async (email: string) => {
+    if (!googleUser || settings.activeRole !== 'admin') return;
+    await cloudInviteContributor(email, googleUser.uid);
+    appendLog(
+      'member_invited',
+      `Invited Contributor ${email}`,
+      'Can sign in with Google to join Nidhi household ledger'
+    );
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    const target = invites.find((i) => i.id === inviteId);
+    await cloudRevokeInvite(inviteId);
+    appendLog(
+      'invite_revoked',
+      `Revoked invite for ${target?.invitedEmail || inviteId}`,
+      'Invite cancelled by Admin'
+    );
+    showToast('Invite revoked');
+  };
+
+  const handleRemoveMember = async (member: CloudMember) => {
+    const relatedInvite = invites.find(
+      (i) => i.acceptedByUid === member.uid || i.id === member.inviteId
+    );
+    const nextUids = await cloudRemoveContributorMember(
+      member.uid,
+      memberUidsRef.current,
+      relatedInvite?.id
+    );
+    // Strip removed member's UID from existing shared documents
+    await cloudSyncMemberUidsAcrossCollections(
+      nextUids,
+      expenseMemberMapRef.current,
+      deleteReqMemberMapRef.current,
+      logMemberMapRef.current
+    );
+    appendLog(
+      'member_removed',
+      `Removed Contributor ${member.displayName}`,
+      'Revoked cloud ledger access'
+    );
+    showToast(`Removed ${member.displayName}`);
+  };
+
+  // Google Sheets OAuth & Backup handlers (Admin)
+  const handleGoogleSignInForSheets = async () => {
+    setIsSigningInSheets(true);
+    try {
+      const { user } = await googleSignInForSheets();
+      setGoogleUser(user);
+      setHasGoogleToken(true);
+      appendLog(
+        'google_signed_in',
+        'Authorized Google Sheets backup access',
+        user.email || user.displayName || 'Google user'
+      );
+      showToast('Google Sheets access enabled');
+    } finally {
+      setIsSigningInSheets(false);
+    }
+  };
+
+  const applyLinkedSheet = (info: LinkedSpreadsheetInfo, actionLabel: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      googleSheetId: info.spreadsheetId,
+      googleSheetUrl: info.spreadsheetUrl,
+      googleSheetTitle: info.title,
+    }));
+    void cloudUpdateLedgerConfig({
+      googleSheetId: info.spreadsheetId,
+      googleSheetUrl: info.spreadsheetUrl,
+      googleSheetTitle: info.title,
+    }).catch((err) => console.error('Failed to sync sheet link:', err));
+    appendLog('sheet_linked', `${actionLabel}: "${info.title}"`, info.spreadsheetUrl);
+  };
+
+  const handleCreateGoogleSheet = async (): Promise<LinkedSpreadsheetInfo | null> => {
+    const token = getCachedGoogleAccessToken();
+    if (!token) {
+      setHasGoogleToken(false);
+      throw new Error('Please authorize Google Sheets access first.');
+    }
+    const info = await createNidhiBackupSpreadsheet(token);
+    applyLinkedSheet(info, 'Created & linked Google Sheet');
+    const nowIso = new Date().toISOString();
+    await backupNidhiToGoogleSheet(token, info.spreadsheetId, {
+      settings: {
+        ...settingsRef.current,
+        googleSheetId: info.spreadsheetId,
+        googleSheetUrl: info.spreadsheetUrl,
+        googleSheetTitle: info.title,
+      },
+      expenses: expensesRef.current,
+      logs: activityLogsRef.current,
+    });
+    setSettings((prev) => ({ ...prev, lastSheetBackupAt: nowIso }));
+    void cloudUpdateLedgerConfig({ lastSheetBackupAt: nowIso }).catch(() => {});
+    appendLog(
+      'sheet_backed_up',
+      `Backed up to Google Sheet "${info.title}"`,
+      `${expensesRef.current.length} ledger entries · ${activityLogsRef.current.length} activity logs`
+    );
+    triggerHaptic('saveSuccess');
+    showToast('Backup Google Sheet created & synced');
+    return info;
+  };
+
+  const handleLinkGoogleSheet = async (
+    spreadsheetId: string
+  ): Promise<LinkedSpreadsheetInfo | null> => {
+    const token = getCachedGoogleAccessToken();
+    if (!token) {
+      setHasGoogleToken(false);
+      throw new Error('Please authorize Google Sheets access first.');
+    }
+    const info = await verifyLinkedSpreadsheet(token, spreadsheetId);
+    applyLinkedSheet(info, 'Linked Google Sheet');
+    triggerHaptic('stepAdvance');
+    showToast(`Linked "${info.title}"`);
+    return info;
+  };
+
+  const handleUnlinkGoogleSheet = () => {
+    const oldTitle = settings.googleSheetTitle || settings.googleSheetId;
+    setSettings((prev) => ({
+      ...prev,
+      googleSheetId: '',
+      googleSheetUrl: '',
+      googleSheetTitle: '',
+      lastSheetBackupAt: '',
+    }));
+    void cloudUpdateLedgerConfig({
+      googleSheetId: '',
+      googleSheetUrl: '',
+      googleSheetTitle: '',
+      lastSheetBackupAt: '',
+    }).catch(() => {});
+    appendLog('sheet_linked', 'Unlinked Google Sheet backup', `Removed link to "${oldTitle}"`);
+    showToast('Unlinked Google Sheet');
+  };
+
+  const handleBackupToGoogleSheet = async (): Promise<boolean> => {
+    const token = getCachedGoogleAccessToken();
+    if (!token) {
+      setHasGoogleToken(false);
+      throw new Error('Google Sheets session expired. Please reconnect in Settings.');
+    }
+    if (!settingsRef.current.googleSheetId) {
+      throw new Error('Link or create a Google Sheet first.');
+    }
+
+    const info = await backupNidhiToGoogleSheet(token, settingsRef.current.googleSheetId, {
+      settings: settingsRef.current,
+      expenses: expensesRef.current,
+      logs: activityLogsRef.current,
+    });
+
+    const nowIso = new Date().toISOString();
+    setSettings((prev) => ({
+      ...prev,
+      googleSheetTitle: info.title,
+      googleSheetUrl: info.spreadsheetUrl,
+      lastSheetBackupAt: nowIso,
+    }));
+    void cloudUpdateLedgerConfig({
+      googleSheetTitle: info.title,
+      googleSheetUrl: info.spreadsheetUrl,
+      lastSheetBackupAt: nowIso,
+    }).catch(() => {});
+    appendLog(
+      'sheet_backed_up',
+      `Backed up to Google Sheet "${info.title}"`,
+      `${expensesRef.current.length} ledger entries · ${activityLogsRef.current.length} activity logs`
+    );
+    triggerHaptic('saveSuccess');
+    showToast('Backed up to Google Sheets');
+    return true;
+  };
+
+  // Render Login / Loading / Invite-Required Gate before entering Nidhi
+  if (authStatus !== 'authorized' || !googleUser) {
+    return (
+      <>
+        <OfflineIndicator />
+        <LoginScreen
+          mode={
+            authStatus === 'loading' || authStatus === 'resolving'
+              ? 'loading'
+              : authStatus === 'not_invited'
+                ? 'not_invited'
+                : 'signed_out'
+          }
+          isSigningIn={isSigningInApp}
+          errorMessage={authError}
+          uninvitedEmail={uninvitedEmail || googleUser?.email || ''}
+          onSignIn={handleAppGoogleSignIn}
+          onRetryInviteCheck={() => {
+            if (googleUser) {
+              void resolveAccessForUser(googleUser);
+            }
+          }}
+          onSignOut={handleAppSignOut}
+        />
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-[100dvh] w-full bg-m3-canvas flex justify-center sm:py-4 sm:px-3 transition-colors duration-200">
+      <OfflineIndicator />
+      {/* Mobile-First Single-Column App Shell (max-w 430px centered on desktop, full-bleed on mobile) */}
+      <div className="w-full max-w-[430px] h-[100dvh] sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(0,42,42,0.16)] sm:border sm:border-m3-outline-variant/50 flex flex-col overflow-hidden relative transition-colors duration-200">
+        {activeModule === 'entry' ? (
+          <>
+            <TopHeader
+              step={step}
+              activeHome={draft.home}
+              activeRole={settings.activeRole}
+              pendingDeleteCount={pendingDeleteCount}
+              allowance={liveAllowance}
+              budgetAlertThreshold={settings.budgetAlertThreshold}
+              onToggleHome={handleToggleHomeInHeader}
+              onOpenDeleteRequests={() => {
+                triggerHaptic('selection');
+                setDeleteRequestsOpen(true);
+              }}
+              onOpenSettings={() => {
+                triggerHaptic('selection');
+                setSettingsOpen(true);
+              }}
+              isComplete={Boolean(savedRecord)}
+            />
+
+            {!savedRecord && (
+              <SummaryChips
+                currentStep={step}
+                draft={draft}
+                numericAmount={numericAmount}
+                onJumpToStep={handleJumpToStep}
+              />
+            )}
+
+            <main className="flex-1 flex flex-col min-h-0">
+              {step === 1 && (
+                <StepAmount
+                  rawAmount={draft.rawAmount}
+                  numericAmount={numericAmount}
+                  baseAllowance={baseAllowance}
+                  liveAllowance={liveAllowance}
+                  onKeyPress={handleKeypadPress}
+                  onBackspace={handleBackspace}
+                  onClear={handleClearAmount}
+                  onNext={() => advanceToStep(2)}
+                />
+              )}
+
+              {step === 2 && (
+                <StepCategory
+                  selectedCategory={draft.category}
+                  customCategories={customCategories}
+                  onSelectCategory={handleSelectCategory}
+                  onAddCustomCategory={handleAddCustomCategory}
+                  onBack={() => goBackToStep(1)}
+                  onNext={() => {
+                    if (draft.category) advanceToStep(3);
+                  }}
+                />
+              )}
+
+              {step === 3 && draft.category && (
+                <StepSubCategory
+                  category={draft.category}
+                  selectedSubCategory={draft.subCategory}
+                  customSubCategories={customSubs[draft.category] || []}
+                  onSelectSubCategory={handleSelectSubCategory}
+                  onAddCustomSubCategory={handleAddCustomSubCategory}
+                  onBack={() => goBackToStep(2)}
+                  onNext={() => {
+                    if (draft.subCategory) advanceToStep(4);
+                  }}
+                />
+              )}
+
+              {step === 4 && (
+                <StepHousehold
+                  homes={settings.homes}
+                  selectedHome={draft.home}
+                  homeSummaries={step4HomeSummaries}
+                  onSelectHome={handleSelectHome}
+                  onBack={() => goBackToStep(3)}
+                  onNext={() => advanceToStep(5)}
+                />
+              )}
+
+              {step === 5 && (
+                <StepPayment
+                  selectedMode={draft.paymentMode}
+                  selectedDate={draft.date}
+                  onSelectMode={(mode: PaymentMode) => {
+                    triggerHaptic('selection');
+                    setDraft((prev) => ({ ...prev, paymentMode: mode }));
+                  }}
+                  onSelectDate={(date: string) => {
+                    triggerHaptic('selection');
+                    setDraft((prev) => ({ ...prev, date }));
+                  }}
+                  onBack={() => goBackToStep(4)}
+                  onNext={() => advanceToStep(6)}
+                />
+              )}
+
+              {step === 6 && (
+                <StepReview
+                  draft={draft}
+                  activeLogger={activeActorName}
+                  numericAmount={numericAmount}
+                  baseAllowance={baseAllowance}
+                  liveAllowance={liveAllowance}
+                  savedRecord={savedRecord}
+                  onChangeNote={(note) => setDraft((prev) => ({ ...prev, note }))}
+                  onEditStep={handleJumpToStep}
+                  onBack={() => goBackToStep(5)}
+                  onSave={handleSaveExpense}
+                  onLogAnother={handleLogAnother}
+                  onOpenLedger={() => handleChangeModule('ledger')}
+                />
+              )}
+            </main>
+          </>
+        ) : (
+          <LedgerModule
+            expenses={expenses}
+            activityLogs={activityLogs}
+            deleteRequests={deleteRequests}
+            settings={settings}
+            categories={allCategories}
+            customSubs={customSubs}
+            isDark={isDark}
+            onUpdateExpense={handleUpdateExpense}
+            onDeleteExpense={handleDeleteExpense}
+            onRequestDeleteExpense={handleRequestDeleteExpense}
+            onOpenDeleteRequests={() => setDeleteRequestsOpen(true)}
+            onExportCSV={handleExportCSV}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onStartNewEntry={handleLogAnother}
+            onLogAction={(action, title, details) => appendLog(action, title, details)}
+          />
+        )}
+
+        {/* Dedicated 2-Module Bottom Navigation Bar */}
+        <BottomNav
+          activeModule={activeModule}
+          expenseCount={expenses.length}
+          onChangeModule={handleChangeModule}
+        />
+
+        {/* Snackbar Toast (positioned cleanly above BottomNav) */}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute bottom-[78px] left-4 right-4 z-40 px-4 py-3 rounded-2xl bg-[#1C2828] dark:bg-[#E6EFEF] text-white dark:text-[#0E1515] text-xs font-medium shadow-lg flex items-center justify-between gap-3"
+          >
+            <span className="truncate">{toast.message}</span>
+            {toast.undoRecord && (
+              <button
+                type="button"
+                onClick={handleUndoDelete}
+                className="font-display font-bold text-[#BCECE7] dark:text-[#006A6A] hover:underline shrink-0 cursor-pointer"
+              >
+                Undo
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Material You Settings Sheet */}
+      {settingsOpen && (
+        <SettingsSheet
+          isOpen={settingsOpen}
+          settings={settings}
+          categories={allCategories}
+          customSubs={customSubs}
+          expenseCount={expenses.length}
+          logCount={activityLogs.length}
+          googleUser={googleUser}
+          hasGoogleToken={hasGoogleToken}
+          isSigningInGoogle={isSigningInSheets}
+          members={members}
+          invites={invites}
+          onClose={() => {
+            setPreviewTheme(null);
+            setSettingsOpen(false);
+          }}
+          onPreviewTheme={(nextTheme) => setPreviewTheme(nextTheme)}
+          onSaveSettings={handleSaveSettings}
+          onGoogleSignInForSheets={handleGoogleSignInForSheets}
+          onSignOutApp={handleAppSignOut}
+          onInviteContributor={handleInviteContributor}
+          onRevokeInvite={handleRevokeInvite}
+          onRemoveMember={handleRemoveMember}
+          onCreateGoogleSheet={handleCreateGoogleSheet}
+          onLinkGoogleSheet={handleLinkGoogleSheet}
+          onUnlinkGoogleSheet={handleUnlinkGoogleSheet}
+          onBackupToGoogleSheet={handleBackupToGoogleSheet}
+          onExportCSV={handleExportCSV}
+          onBackupJSON={handleBackupJSON}
+          onRestoreJSON={handleRestoreJSON}
+          onClearAllExpenses={handleClearAllExpenses}
+        />
+      )}
+
+      {/* Admin Delete Request Notifications Modal */}
+      <AdminDeleteRequestsModal
+        isOpen={deleteRequestsOpen}
+        requests={deleteRequests}
+        isAdmin={settings.activeRole === 'admin'}
+        onClose={() => setDeleteRequestsOpen(false)}
+        onApprove={handleApproveDeleteRequest}
+        onReject={handleRejectDeleteRequest}
+      />
+
+      {/* Mandatory Notification Popup for Every Entry */}
+      <EntryNotificationModal
+        notification={activeEntryNotification}
+        queueRemaining={Math.max(0, entryNotificationQueue.length - 1)}
+        budgetAlertThreshold={settings.budgetAlertThreshold}
+        onAcknowledge={() => setEntryNotificationQueue((prev) => prev.slice(1))}
+        onViewLedger={() => {
+          setEntryNotificationQueue((prev) => prev.slice(1));
+          setActiveModule('ledger');
+        }}
+      />
+    </div>
+  );
+}

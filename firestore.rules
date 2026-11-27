@@ -1,0 +1,665 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Phase 3: Hardened Global Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMemberUids(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 10
+        && listVal[0] is string
+        && listVal[0].size() >= 1
+        && listVal[0].size() <= 128;
+    }
+
+    // Bootstrapped Admin (zero DB reads, strictly requires verified email)
+    function isBootstrapAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'prabhushankar.ms@gmail.com';
+    }
+
+    // Full Admin check (Bootstrapped Admin OR trusted /admins/{uid} document)
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // Pillar 1: Master Gate parent lookup for subcollections (never used in allow list)
+    function getLedgerData(ledgerId) {
+      return get(/databases/$(database)/documents/ledgers/$(ledgerId)).data;
+    }
+
+    function isLedgerMember(ledgerId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/ledgers/$(ledgerId))
+        && request.auth.uid in getLedgerData(ledgerId).memberUids;
+    }
+
+    function matchesParentMemberUids(ledgerId, memberUids) {
+      return exists(/databases/$(database)/documents/ledgers/$(ledgerId))
+        && memberUids == getLedgerData(ledgerId).memberUids;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Pillar 2: Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll(['uid', 'theme', 'hapticsEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'theme', 'hapticsEnabled', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.theme in ['light', 'dark']
+        && data.hapticsEnabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.grantedBy is string && data.grantedBy == request.auth.uid && isValidId(data.grantedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'invitedEmail', 'role', 'status',
+          'invitedByUid', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'invitedEmail', 'role', 'status',
+          'invitedByUid', 'acceptedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == inviteId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId.size() <= 64 && isValidId(data.ledgerId)
+        && data.invitedEmail is string && data.invitedEmail.size() >= 3 && data.invitedEmail.size() <= 254
+        && data.role == 'contributor'
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.invitedByUid is string && isValidId(data.invitedByUid)
+        && data.acceptedByUid is string && data.acceptedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLedger(data, ledgerId) {
+      return data.keys().hasAll([
+          'id', 'name', 'ownerUid', 'memberUids', 'lastJoinedInviteId',
+          'homes', 'cycleStartDate', 'cycleEndDate', 'budgetAlertThreshold',
+          'recurringExpenses', 'customCategories', 'customSubCategories',
+          'googleSheetId', 'googleSheetUrl', 'googleSheetTitle', 'lastSheetBackupAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'ownerUid', 'memberUids', 'lastJoinedInviteId',
+          'homes', 'cycleStartDate', 'cycleEndDate', 'budgetAlertThreshold',
+          'recurringExpenses', 'customCategories', 'customSubCategories',
+          'googleSheetId', 'googleSheetUrl', 'googleSheetTitle', 'lastSheetBackupAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == ledgerId && data.id.size() <= 64 && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && isValidMemberUids(data.memberUids)
+        && data.lastJoinedInviteId is string && data.lastJoinedInviteId.size() <= 128
+        && data.homes is list && data.homes.size() >= 1 && data.homes.size() <= 10
+        && data.homes[0] is map
+        && isValidDateString(data.cycleStartDate)
+        && isValidDateString(data.cycleEndDate)
+        && data.budgetAlertThreshold is number && data.budgetAlertThreshold >= 50 && data.budgetAlertThreshold <= 100
+        && data.recurringExpenses is list && data.recurringExpenses.size() <= 40
+        && (data.recurringExpenses.size() == 0 || data.recurringExpenses[0] is map)
+        && data.customCategories is list && data.customCategories.size() <= 30
+        && (data.customCategories.size() == 0 || (data.customCategories[0] is string && data.customCategories[0].size() <= 40))
+        && data.customSubCategories is map
+        && data.googleSheetId is string && data.googleSheetId.size() <= 128
+        && data.googleSheetUrl is string && data.googleSheetUrl.size() <= 300
+        && data.googleSheetTitle is string && data.googleSheetTitle.size() <= 120
+        && data.lastSheetBackupAt is string && data.lastSheetBackupAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, ledgerId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'ledgerId', 'displayName', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'ledgerId', 'displayName', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == memberUid && isValidId(data.uid)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role in ['admin', 'contributor']
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, ledgerId, expenseId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'authorUid', 'memberUids', 'amount', 'category',
+          'subCategory', 'home', 'paymentMode', 'date', 'logger', 'note',
+          'recurringRuleId', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'authorUid', 'memberUids', 'amount', 'category',
+          'subCategory', 'home', 'paymentMode', 'date', 'logger', 'note',
+          'recurringRuleId', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == expenseId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && isValidMemberUids(data.memberUids)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.subCategory is string && data.subCategory.size() >= 1 && data.subCategory.size() <= 60
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 40
+        && data.paymentMode in ['UPI', 'Cash', 'Credit Card', 'Debit / Bank']
+        && isValidDateString(data.date)
+        && data.logger is string && data.logger.size() >= 1 && data.logger.size() <= 80
+        && data.note is string && data.note.size() <= 200
+        && data.recurringRuleId is string && data.recurringRuleId.size() <= 128
+        && data.createdAtClient is string && data.createdAtClient.size() >= 1 && data.createdAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseSnapshot(snap) {
+      return snap is map
+        && snap.keys().hasAll([
+          'id', 'amount', 'category', 'subCategory', 'home',
+          'paymentMode', 'date', 'logger', 'note', 'createdAt'
+        ])
+        && snap.keys().hasOnly([
+          'id', 'amount', 'category', 'subCategory', 'home',
+          'paymentMode', 'date', 'logger', 'note', 'createdAt', 'recurringRuleId'
+        ])
+        && snap.id is string && isValidId(snap.id)
+        && snap.amount is number && snap.amount > 0 && snap.amount <= 100000000
+        && snap.category is string && snap.category.size() >= 1 && snap.category.size() <= 40
+        && snap.subCategory is string && snap.subCategory.size() >= 1 && snap.subCategory.size() <= 60
+        && snap.home is string && snap.home.size() >= 1 && snap.home.size() <= 40
+        && snap.paymentMode in ['UPI', 'Cash', 'Credit Card', 'Debit / Bank']
+        && isValidDateString(snap.date)
+        && snap.logger is string && snap.logger.size() >= 1 && snap.logger.size() <= 80
+        && snap.note is string && snap.note.size() <= 200
+        && snap.createdAt is string && snap.createdAt.size() >= 1 && snap.createdAt.size() <= 40;
+    }
+
+    function isValidDeleteRequest(data, ledgerId, requestId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'expenseId', 'expenseSnapshot', 'requestedByUid',
+          'requestedBy', 'requestedByRole', 'reason', 'requestedAtClient',
+          'status', 'resolvedAt', 'resolvedBy', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'expenseId', 'expenseSnapshot', 'requestedByUid',
+          'requestedBy', 'requestedByRole', 'reason', 'requestedAtClient',
+          'status', 'resolvedAt', 'resolvedBy', 'memberUids', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == requestId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.expenseId is string && isValidId(data.expenseId)
+        && isValidExpenseSnapshot(data.expenseSnapshot)
+        && data.requestedByUid is string && isValidId(data.requestedByUid)
+        && data.requestedBy is string && data.requestedBy.size() >= 1 && data.requestedBy.size() <= 80
+        && data.requestedByRole in ['admin', 'contributor']
+        && data.reason is string && data.reason.size() <= 200
+        && data.requestedAtClient is string && data.requestedAtClient.size() >= 1 && data.requestedAtClient.size() <= 40
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.resolvedAt is string && data.resolvedAt.size() <= 40
+        && data.resolvedBy is string && data.resolvedBy.size() <= 80
+        && isValidMemberUids(data.memberUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data, ledgerId, logId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'actorUid', 'action', 'title', 'details',
+          'actor', 'role', 'timestampClient', 'memberUids', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'actorUid', 'action', 'title', 'details',
+          'actor', 'role', 'timestampClient', 'memberUids', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.actorUid is string && isValidId(data.actorUid)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.details is string && data.details.size() <= 400
+        && data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 80
+        && data.role in ['admin', 'contributor']
+        && data.timestampClient is string && data.timestampClient.size() >= 1 && data.timestampClient.size() <= 40
+        && isValidMemberUids(data.memberUids)
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection 1: Private User PII & Preferences (Pillar 6)
+    // ---------------------------------------------------------
+    match /users/{userId}/private/profile {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    match /users/{userId}/private/preferences {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPreferences(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'hapticsEnabled', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // ---------------------------------------------------------
+    // Collection 2: Trusted Admin Registry
+    // ---------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isBootstrapAdmin());
+      allow create: if isBootstrapAdmin()
+        && isValidId(uid)
+        && isValidAdminRecord(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow delete: if isBootstrapAdmin() && isValidId(uid);
+    }
+
+    // ---------------------------------------------------------
+    // Collection 3: Contributor Invitations
+    // ---------------------------------------------------------
+    match /invites/{inviteId} {
+      allow get: if isVerifiedUser()
+        && isValidId(inviteId)
+        && (isAdmin() || existing().invitedEmail == request.auth.token.email);
+
+      allow list: if isVerifiedUser()
+        && (isBootstrapAdmin() || resource.data.invitedEmail == request.auth.token.email);
+
+      allow create: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidInvite(incoming(), inviteId)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().acceptedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/ledgers/$(incoming().ledgerId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().ledgerId == existing().ledgerId
+        && incoming().invitedEmail == existing().invitedEmail
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin revoking or re-opening invite
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt']))
+          ||
+          // Action 2: Invited user accepting pending invite (atomic with member doc creation)
+          (
+            existing().status == 'pending'
+            && existing().invitedEmail == request.auth.token.email
+            && incoming().status == 'accepted'
+            && incoming().acceptedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/ledgers/$(existing().ledgerId)/members/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Collection 4: Shared Ledger Workspace (Master Gate)
+    // ---------------------------------------------------------
+    match /ledgers/{ledgerId} {
+      allow get: if isVerifiedUser()
+        && isValidId(ledgerId)
+        && (isAdmin() || request.auth.uid in existing().memberUids);
+
+      allow list: if isVerifiedUser()
+        && (isBootstrapAdmin() || request.auth.uid in resource.data.memberUids);
+
+      allow create: if isVerifiedUser()
+        && isValidId(ledgerId)
+        && isValidLedger(incoming(), ledgerId)
+        && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(ledgerId)
+        && isValidLedger(incoming(), ledgerId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin modifying workspace settings, homes, recurring rules, sheets link, or members
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'memberUids', 'lastJoinedInviteId', 'homes', 'cycleStartDate',
+              'cycleEndDate', 'budgetAlertThreshold', 'recurringExpenses',
+              'customCategories', 'customSubCategories', 'googleSheetId',
+              'googleSheetUrl', 'googleSheetTitle', 'lastSheetBackupAt', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Contributor adding custom categories/sub-categories or syncing recurring due stamp
+          (
+            request.auth.uid in existing().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'customCategories', 'customSubCategories', 'recurringExpenses', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 3: Invited Contributor atomically joining ledger via verified pending invite
+          (
+            !(request.auth.uid in existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && incoming().memberUids.size() == existing().memberUids.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastJoinedInviteId', 'updatedAt'])
+            && isValidId(incoming().lastJoinedInviteId)
+            && exists(/databases/$(database)/documents/invites/$(incoming().lastJoinedInviteId))
+            && get(/databases/$(database)/documents/invites/$(incoming().lastJoinedInviteId)).data.invitedEmail == request.auth.token.email
+            && get(/databases/$(database)/documents/invites/$(incoming().lastJoinedInviteId)).data.status == 'pending'
+            && get(/databases/$(database)/documents/invites/$(incoming().lastJoinedInviteId)).data.ledgerId == ledgerId
+            && existsAfter(/databases/$(database)/documents/ledgers/$(ledgerId)/members/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(ledgerId) && isAdmin();
+
+      // -------------------------------------------------------
+      // Subcollection 4a: Ledger Members (No PII)
+      // -------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(memberUid)
+          && (isAdmin() || isLedgerMember(ledgerId));
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || resource.data.uid == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(memberUid)
+          && isValidMember(incoming(), ledgerId, memberUid)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/ledgers/$(ledgerId))
+          && (
+            isAdmin()
+            ||
+            (
+              memberUid == request.auth.uid
+              && incoming().role == 'contributor'
+              && isValidId(incoming().inviteId)
+              && exists(/databases/$(database)/documents/invites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.invitedEmail == request.auth.token.email
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending'
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.ledgerId == ledgerId
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(memberUid)
+          && isValidMember(incoming(), ledgerId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']))
+            ||
+            (
+              memberUid == request.auth.uid
+              && isLedgerMember(ledgerId)
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(ledgerId) && isValidId(memberUid) && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4b: Household Expenses
+      // -------------------------------------------------------
+      match /expenses/{expenseId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(expenseId)
+          && (isAdmin() || isLedgerMember(ledgerId));
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || request.auth.uid in resource.data.memberUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), ledgerId, expenseId)
+          && incoming().authorUid == request.auth.uid
+          && request.auth.uid in incoming().memberUids
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isAdmin() || isLedgerMember(ledgerId))
+          && matchesParentMemberUids(ledgerId, incoming().memberUids);
+
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), ledgerId, expenseId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Tier 1 (Admin): edit entry or sync memberUids / renamed home
+            (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'amount', 'category', 'subCategory', 'home', 'paymentMode',
+                'date', 'note', 'memberUids', 'updatedAt'
+              ])
+            )
+            ||
+            // Tier 2 (Contributor): edit expense fields only (cannot alter memberUids or delete)
+            (
+              isLedgerMember(ledgerId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'amount', 'category', 'subCategory', 'home', 'paymentMode',
+                'date', 'note', 'updatedAt'
+              ])
+            )
+          );
+
+        // Strictly Admin-only deletion
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(expenseId)
+          && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4c: Contributor Delete Requests
+      // -------------------------------------------------------
+      match /deleteRequests/{requestId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(requestId)
+          && (isAdmin() || isLedgerMember(ledgerId));
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || request.auth.uid in resource.data.memberUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(requestId)
+          && isValidDeleteRequest(incoming(), ledgerId, requestId)
+          && incoming().requestedByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().resolvedAt == ''
+          && incoming().resolvedBy == ''
+          && request.auth.uid in incoming().memberUids
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isAdmin() || isLedgerMember(ledgerId))
+          && matchesParentMemberUids(ledgerId, incoming().memberUids)
+          && exists(/databases/$(database)/documents/ledgers/$(ledgerId)/expenses/$(incoming().expenseId));
+
+        // Only Admin can approve/reject delete requests or sync memberUids
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(requestId)
+          && isValidDeleteRequest(incoming(), ledgerId, requestId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().expenseId == existing().expenseId
+          && incoming().requestedByUid == existing().requestedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && (
+            (
+              existing().status == 'pending'
+              && incoming().status in ['approved', 'rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'resolvedAt', 'resolvedBy', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(requestId)
+          && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4d: Immutable Activity Logs
+      // -------------------------------------------------------
+      match /activityLogs/{logId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(logId)
+          && (isAdmin() || isLedgerMember(ledgerId));
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || request.auth.uid in resource.data.memberUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(logId)
+          && isValidActivityLog(incoming(), ledgerId, logId)
+          && incoming().actorUid == request.auth.uid
+          && request.auth.uid in incoming().memberUids
+          && incoming().createdAt == request.time
+          && (isAdmin() || isLedgerMember(ledgerId))
+          && matchesParentMemberUids(ledgerId, incoming().memberUids);
+
+        // Append-only audit logs: only Admin may sync memberUids
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(logId)
+          && isValidActivityLog(incoming(), ledgerId, logId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().actorUid == existing().actorUid
+          && incoming().createdAt == existing().createdAt
+          && isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(logId)
+          && isAdmin();
+      }
+    }
+  }
+}

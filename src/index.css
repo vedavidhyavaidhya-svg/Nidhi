@@ -1,0 +1,141 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Material You (Material 3) Light Theme — Soft Teal & Slate Tokens */
+  --m3-bg: #F3F7F6;
+  --m3-canvas: #E4ECEB;
+  --m3-surface: #FAFDFC;
+  --m3-surface-low: #EFF5F4;
+  --m3-surface-container: #E7F0EE;
+  --m3-surface-high: #DCE8E6;
+  --m3-surface-highest: #D2E1DF;
+
+  --m3-primary: #006A6A;
+  --m3-primary-hover: #005858;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #BCECE7;
+  --m3-on-primary-container: #002020;
+
+  --m3-secondary: #4A6363;
+  --m3-secondary-container: #CCE8E7;
+  --m3-on-secondary-container: #051F1F;
+
+  --m3-on-surface: #171D1D;
+  --m3-on-surface-variant: #3F4948;
+  --m3-outline: #6F7978;
+  --m3-outline-variant: #BEC9C7;
+
+  --m3-error: #B3261E;
+  --m3-error-container: #FCE8E6;
+  --m3-on-error-container: #410E0B;
+
+  --m3-warning: #8A5300;
+  --m3-warning-container: #FFF0D9;
+}
+
+.dark {
+  /* Material You (Material 3) High-Contrast Dark Theme — Deep Slate & Bright Teal Tokens */
+  --m3-bg: #0E1515;
+  --m3-canvas: #060A0A;
+  --m3-surface: #151F1F;
+  --m3-surface-low: #1A2626;
+  --m3-surface-container: #202E2E;
+  --m3-surface-high: #283838;
+  --m3-surface-highest: #324545;
+
+  --m3-primary: #5CE1DA;
+  --m3-primary-hover: #7AEBE5;
+  --m3-on-primary: #003535;
+  --m3-primary-container: #004F4F;
+  --m3-on-primary-container: #B2F5F0;
+
+  --m3-secondary: #B1CCCC;
+  --m3-secondary-container: #2B4242;
+  --m3-on-secondary-container: #D3EEED;
+
+  --m3-on-surface: #ECF4F4;
+  --m3-on-surface-variant: #B5C7C6;
+  --m3-outline: #869897;
+  --m3-outline-variant: #394A49;
+
+  --m3-error: #FFB4AB;
+  --m3-error-container: #6E100E;
+  --m3-on-error-container: #FFDAD6;
+
+  --m3-warning: #FFD180;
+  --m3-warning-container: #4D2F00;
+}
+
+@theme inline {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --color-m3-bg: var(--m3-bg);
+  --color-m3-canvas: var(--m3-canvas);
+  --color-m3-surface: var(--m3-surface);
+  --color-m3-surface-low: var(--m3-surface-low);
+  --color-m3-surface-container: var(--m3-surface-container);
+  --color-m3-surface-high: var(--m3-surface-high);
+  --color-m3-surface-highest: var(--m3-surface-highest);
+
+  --color-m3-primary: var(--m3-primary);
+  --color-m3-primary-hover: var(--m3-primary-hover);
+  --color-m3-on-primary: var(--m3-on-primary);
+  --color-m3-primary-container: var(--m3-primary-container);
+  --color-m3-on-primary-container: var(--m3-on-primary-container);
+
+  --color-m3-secondary: var(--m3-secondary);
+  --color-m3-secondary-container: var(--m3-secondary-container);
+  --color-m3-on-secondary-container: var(--m3-on-secondary-container);
+
+  --color-m3-on-surface: var(--m3-on-surface);
+  --color-m3-on-surface-variant: var(--m3-on-surface-variant);
+  --color-m3-outline: var(--m3-outline);
+  --color-m3-outline-variant: var(--m3-outline-variant);
+
+  --color-m3-error: var(--m3-error);
+  --color-m3-error-container: var(--m3-error-container);
+  --color-m3-on-error-container: var(--m3-on-error-container);
+
+  --color-m3-warning: var(--m3-warning);
+  --color-m3-warning-container: var(--m3-warning-container);
+}
+
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    background-color: var(--m3-canvas);
+    color: var(--m3-on-surface);
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

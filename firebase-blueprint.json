@@ -1,0 +1,571 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private PII profile for a signed-in Nidhi user, isolated from shared ledger collections.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user private UI preferences (dark mode and haptic feedback).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "hapticsEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "theme", "hapticsEnabled", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted database record granting Admin privileges to a specific user UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "LedgerInvite": {
+      "title": "LedgerInvite",
+      "description": "Admin-issued invite allowing a family member's verified Google email to join Nidhi as a Contributor.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["contributor"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "invitedEmail",
+        "role",
+        "status",
+        "invitedByUid",
+        "acceptedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LedgerWorkspace": {
+      "title": "LedgerWorkspace",
+      "description": "Shared household ledger settings, homes, budgets, recurring rules, custom categories, and member UID list.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 10) of authorized household member UIDs."
+        },
+        "lastJoinedInviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "homes": {
+          "type": "array",
+          "description": "Bounded list (max 10) of household budget configs."
+        },
+        "cycleStartDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "cycleEndDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "budgetAlertThreshold": {
+          "type": "number"
+        },
+        "recurringExpenses": {
+          "type": "array",
+          "description": "Bounded list (max 40) of recurring monthly bill rules."
+        },
+        "customCategories": {
+          "type": "array",
+          "description": "Bounded list (max 30) of user-defined expense categories."
+        },
+        "customSubCategories": {
+          "type": "object",
+          "description": "Map of category names to bounded arrays of custom sub-category labels."
+        },
+        "googleSheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "googleSheetUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "googleSheetTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "lastSheetBackupAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "ownerUid",
+        "memberUids",
+        "lastJoinedInviteId",
+        "homes",
+        "cycleStartDate",
+        "cycleEndDate",
+        "budgetAlertThreshold",
+        "recurringExpenses",
+        "customCategories",
+        "customSubCategories",
+        "googleSheetId",
+        "googleSheetUrl",
+        "googleSheetTitle",
+        "lastSheetBackupAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LedgerMember": {
+      "title": "LedgerMember",
+      "description": "Non-PII membership record for a household user inside a ledger.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "contributor"]
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "ledgerId", "displayName", "role", "inviteId", "joinedAt", "updatedAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Individual INR household expense entry synced across authorized family devices.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 10) of authorized member UIDs for secure list queries."
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "subCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "home": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "paymentMode": {
+          "type": "string",
+          "enum": ["UPI", "Cash", "Credit Card", "Debit / Bank"]
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "logger": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "recurringRuleId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAtClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "authorUid",
+        "memberUids",
+        "amount",
+        "category",
+        "subCategory",
+        "home",
+        "paymentMode",
+        "date",
+        "logger",
+        "note",
+        "recurringRuleId",
+        "createdAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeleteRequest": {
+      "title": "DeleteRequest",
+      "description": "Contributor request notifying Admin to approve or reject deleting a ledger expense.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "expenseId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "expenseSnapshot": {
+          "type": "object"
+        },
+        "requestedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestedBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "requestedByRole": {
+          "type": "string",
+          "enum": ["admin", "contributor"]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "requestedAtClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "resolvedAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "resolvedBy": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "memberUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "expenseId",
+        "expenseSnapshot",
+        "requestedByUid",
+        "requestedBy",
+        "requestedByRole",
+        "reason",
+        "requestedAtClient",
+        "status",
+        "resolvedAt",
+        "resolvedBy",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActivityLogEntry": {
+      "title": "ActivityLogEntry",
+      "description": "Append-only audit trail recording every user action and change in Nidhi.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ledgerId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "contributor"]
+        },
+        "timestampClient": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "memberUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "actorUid",
+        "action",
+        "title",
+        "details",
+        "actor",
+        "role",
+        "timestampClient",
+        "memberUids",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private PII profile readable only by owner or Admin."
+    },
+    "/users/{userId}/private/preferences": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user private UI preferences (theme and haptics)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted database admin registry."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/LedgerInvite" },
+      "description": "Admin-managed contributor invitations scoped to verified email."
+    },
+    "/ledgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/LedgerWorkspace" },
+      "description": "Shared household ledger configuration and membership roster."
+    },
+    "/ledgers/{ledgerId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/LedgerMember" },
+      "description": "Non-PII ledger member profile and role."
+    },
+    "/ledgers/{ledgerId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRecord" },
+      "description": "Shared household expense records."
+    },
+    "/ledgers/{ledgerId}/deleteRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeleteRequest" },
+      "description": "Contributor delete requests awaiting Admin approval."
+    },
+    "/ledgers/{ledgerId}/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLogEntry" },
+      "description": "Immutable append-only activity logs for all Nidhi actions."
+    }
+  }
+}

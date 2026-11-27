@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#006A6A" />
+    <title>Privacy Policy — Nidhi</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f3f7f6;
+        --surface: #ffffff;
+        --text: #161d1d;
+        --muted: #4b5c5b;
+        --primary: #006a6a;
+        --border: #d7e2e0;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0e1515;
+          --surface: #162020;
+          --text: #e6efef;
+          --muted: #a3b5b4;
+          --primary: #80d5d4;
+          --border: #2a3939;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+        padding: 24px 16px 48px;
+      }
+      main {
+        max-width: 680px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        padding: 28px 24px;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 1.65rem;
+        color: var(--primary);
+      }
+      h2 {
+        margin: 24px 0 8px;
+        font-size: 1.05rem;
+      }
+      p,
+      li {
+        color: var(--muted);
+        font-size: 0.94rem;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      a {
+        color: var(--primary);
+      }
+      .meta {
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin-bottom: 18px;
+      }
+      .back {
+        display: inline-block;
+        margin-top: 24px;
+        text-decoration: none;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Nidhi Privacy Policy</h1>
+      <p class="meta">Effective date: November 27, 2026 · Contact: prabhushankar.ms@gmail.com</p>
+
+      <p>
+        Nidhi is a private personal and household expense manager designed strictly for manual
+        expense logging. This Privacy Policy explains what information Nidhi collects, how it is
+        used, and how you can manage or delete your data.
+      </p>
+
+      <h2>1. Information We Collect</h2>
+      <ul>
+        <li>
+          <strong>Google Account Information:</strong> When you sign in with Google, Nidhi receives
+          your name, email address, and profile photo via Firebase Authentication solely to verify
+          household Admin/Contributor access and attribute entries in the activity log.
+        </li>
+        <li>
+          <strong>Manual Expense &amp; Budget Data:</strong> Amounts, categories, sub-categories,
+          household names, monthly budgets, recurring bill rules, notes, payment modes, and activity
+          logs that you manually enter in the app.
+        </li>
+        <li>
+          <strong>App Preferences:</strong> Theme (Light/Dark mode) and haptic feedback settings.
+        </li>
+      </ul>
+
+      <h2>2. What Nidhi Does Not Collect</h2>
+      <ul>
+        <li>Nidhi does <strong>not</strong> connect to bank accounts, UPI apps, or credit cards.</li>
+        <li>Nidhi does <strong>not</strong> read SMS messages, contacts, call logs, or location.</li>
+        <li>Nidhi does <strong>not</strong> display third-party ads or sell personal data.</li>
+      </ul>
+
+      <h2>3. Storage, Sync &amp; Optional Google Sheets Backup</h2>
+      <p>
+        Your household ledger data is stored securely in Google Firebase Firestore so invited
+        household members stay synced across devices. If the household Admin explicitly connects
+        Google Sheets backup, Nidhi requests the Google Sheets scope only to create or update the
+        Admin&apos;s chosen backup spreadsheet in their own Google Drive.
+      </p>
+
+      <h2>4. Data Sharing &amp; Access Control</h2>
+      <p>
+        Ledger data is shared strictly with the household Admin and Google accounts explicitly
+        invited by the Admin inside Settings. No other users or external marketing parties have
+        access to your ledger.
+      </p>
+
+      <h2 id="account-deletion">5. Account &amp; Data Deletion</h2>
+      <p>
+        You may request removal of your account and associated data at any time:
+      </p>
+      <ul>
+        <li>
+          <strong>In-App:</strong> The household Admin can remove Contributors under
+          <em>Settings → Household members &amp; invites</em> and clear ledger entries under
+          <em>Settings → Data &amp; Backup</em>.
+        </li>
+        <li>
+          <strong>By Email:</strong> Send a deletion request from your signed-in Google email to
+          <a href="mailto:prabhushankar.ms@gmail.com?subject=Nidhi%20Account%20Deletion%20Request">
+            prabhushankar.ms@gmail.com
+          </a>
+          . Your profile, preferences, and household membership data will be permanently deleted
+          within 7 days.
+        </li>
+      </ul>
+
+      <h2>6. Contact</h2>
+      <p>
+        Questions about this Privacy Policy can be directed to
+        <a href="mailto:prabhushankar.ms@gmail.com">prabhushankar.ms@gmail.com</a>.
+      </p>
+
+      <a class="back" href="/">← Back to Nidhi</a>
+    </main>
+  </body>
+</html>
