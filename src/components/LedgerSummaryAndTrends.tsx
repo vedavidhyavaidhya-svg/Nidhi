@@ -14,7 +14,6 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -29,12 +28,10 @@ import {
 } from '../types/expense';
 import {
   computeCategoryBreakdown,
-  computeHomeAllowance,
+  computeHomeSpendSummary,
   computeMonthlyHouseholdTrends,
-  formatFriendlyDate,
   formatINR,
-  getCurrentCycleExpenses,
-  getDefaultCycleStartDate,
+  getCurrentMonthExpenses,
 } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -103,15 +100,15 @@ export function LedgerSummaryAndTrends({
   isDark,
   onSelectCategory,
 }: LedgerSummaryAndTrendsProps) {
+  const [overviewScope, setOverviewScope] = useState<'month' | 'all'>('month');
   const [trendHomeScope, setTrendHomeScope] = useState<'All' | Household>('All');
 
   const homeChartColors = isDark ? DARK_HOME_COLORS : LIGHT_HOME_COLORS;
   const gridStroke = isDark ? '#2A3B3B' : '#DCE8E6';
   const axisTickColor = isDark ? '#B5C7C6' : '#3F4948';
   const yAxisTickColor = isDark ? '#8EA3A2' : '#6F7978';
-  const budgetBarFill = isDark ? '#2E4F4E' : '#CBE5E2';
-  const spendBarFill = isDark ? '#5CE1DA' : '#006A6A';
-  const refLineColor = isDark ? '#FFB4AB' : '#B3261E';
+  const monthBarFill = isDark ? '#5CE1DA' : '#006A6A';
+  const allTimeBarFill = isDark ? '#325A59' : '#CBE5E2';
   const tooltipStyle = {
     borderRadius: '14px',
     border: `1px solid ${isDark ? '#394A49' : '#BEC9C7'}`,
@@ -123,28 +120,25 @@ export function LedgerSummaryAndTrends({
       : '0 6px 18px rgba(0, 40, 40, 0.08)',
   };
 
-  // 1. Current-cycle expenses for Monthly Overview (respecting Ledger's home filter if set)
-  const cycleExpenses = useMemo(() => {
-    const inCycle = getCurrentCycleExpenses(expenses, settings);
-    if (activeHomeFilter === 'All') return inCycle;
-    return inCycle.filter((e) => e.home === activeHomeFilter);
-  }, [expenses, settings, activeHomeFilter]);
-
-  const cycleTotalSpend = useMemo(
-    () => cycleExpenses.reduce((sum, e) => sum + e.amount, 0),
-    [cycleExpenses]
+  const currentMonthLabel = useMemo(
+    () => new Date().toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
+    []
   );
 
-  const scopedTotalBudget = useMemo(() => {
-    if (activeHomeFilter === 'All') {
-      return settings.homes.reduce((sum, h) => sum + Math.max(0, h.monthlyBudget), 0);
-    }
-    const found = settings.homes.find((h) => h.name === activeHomeFilter);
-    return Math.max(0, found?.monthlyBudget ?? 0);
-  }, [settings.homes, activeHomeFilter]);
+  // 1. Scoped expenses for Monthly / All-Time Category Overview
+  const scopedExpenses = useMemo(() => {
+    const base = overviewScope === 'month' ? getCurrentMonthExpenses(expenses) : expenses;
+    if (activeHomeFilter === 'All') return base;
+    return base.filter((e) => e.home === activeHomeFilter);
+  }, [expenses, overviewScope, activeHomeFilter]);
 
-  const cycleCategoryRows = useMemo(() => {
-    const computed = computeCategoryBreakdown(cycleExpenses);
+  const scopedTotalSpend = useMemo(
+    () => scopedExpenses.reduce((sum, e) => sum + e.amount, 0),
+    [scopedExpenses]
+  );
+
+  const categoryRows = useMemo(() => {
+    const computed = computeCategoryBreakdown(scopedExpenses);
     const byCat = new Map(computed.map((r) => [r.category, r]));
     const allCats = Array.from(
       new Set([...CATEGORIES, ...categories, ...computed.map((r) => r.category)])
@@ -162,83 +156,100 @@ export function LedgerSummaryAndTrends({
         );
       })
       .sort((a, b) => b.total - a.total);
-  }, [cycleExpenses, categories]);
+  }, [scopedExpenses, categories]);
 
-  const cycleStartLabel = formatFriendlyDate(settings.cycleStartDate || getDefaultCycleStartDate());
-  const cycleEndLabel = formatFriendlyDate(settings.cycleEndDate);
-  const overallPercentUsed =
-    scopedTotalBudget > 0 ? Math.round((cycleTotalSpend / scopedTotalBudget) * 100) : 0;
-
-  // 2. Recharts Data — Current Cycle Spend vs Budget per Household
-  const budgetComparisonData = useMemo(() => {
+  // 2. Recharts Data — Household Spending Comparison (This Month vs All-Time)
+  const householdSpendData = useMemo(() => {
     return settings.homes.map((home) => {
-      const summary = computeHomeAllowance(home.name, expenses, settings);
+      const summary = computeHomeSpendSummary(home.name, expenses);
       return {
         name: home.name.length > 13 ? `${home.name.slice(0, 12)}…` : home.name,
         fullName: home.name,
-        Spend: Math.round(summary.cycleSpend),
-        Budget: Math.round(summary.monthlyBudget),
-        percentUsed: Math.round(summary.percentUsed),
+        'This Month': Math.round(summary.thisMonthSpend),
+        'All Time': Math.round(summary.allTimeSpend),
       };
     });
-  }, [settings, expenses]);
+  }, [settings.homes, expenses]);
 
-  // 3. Recharts Data — 6-Month Spending Trend per Household
+  // 3. Recharts Data — 6-Month Spending Trend per Household (no budget cap)
   const monthlyTrendsData = useMemo(
     () => computeMonthlyHouseholdTrends(expenses, settings, 6),
     [expenses, settings]
   );
-
-  const selectedTrendBudget = useMemo(() => {
-    if (trendHomeScope === 'All') {
-      return settings.homes.reduce((sum, h) => sum + Math.max(0, h.monthlyBudget), 0);
-    }
-    const found = settings.homes.find((h) => h.name === trendHomeScope);
-    return Math.max(0, found?.monthlyBudget ?? 0);
-  }, [trendHomeScope, settings.homes]);
 
   const activeHomesForTrend = useMemo(() => {
     if (trendHomeScope === 'All') return settings.homes;
     return settings.homes.filter((h) => h.name === trendHomeScope);
   }, [trendHomeScope, settings.homes]);
 
+  const trendSixMonthTotal = useMemo(() => {
+    return monthlyTrendsData.reduce((sum, row) => {
+      if (trendHomeScope === 'All') return sum + row.totalSpend;
+      const val = typeof row[trendHomeScope] === 'number' ? (row[trendHomeScope] as number) : 0;
+      return sum + val;
+    }, 0);
+  }, [monthlyTrendsData, trendHomeScope]);
+
   return (
     <div className="space-y-4">
-      {/* SECTION 1: Monthly Overview (Current Cycle Spend per Category) */}
+      {/* SECTION 1: Monthly / All-Time Category Overview */}
       <section className="rounded-[26px] bg-m3-surface border border-m3-outline-variant/55 overflow-hidden">
-        <div className="p-4 border-b border-m3-outline-variant/40">
+        <div className="p-4 border-b border-m3-outline-variant/40 space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-extrabold text-m3-on-surface">
-                Monthly Overview
+                {overviewScope === 'month' ? 'Monthly Overview' : 'All-Time Overview'}
               </h2>
               <p className="text-xs text-m3-on-surface-variant mt-0.5">
-                {activeHomeFilter === 'All' ? 'All homes' : activeHomeFilter} · {cycleStartLabel} – {cycleEndLabel}
+                {activeHomeFilter === 'All' ? 'All homes' : activeHomeFilter} ·{' '}
+                {overviewScope === 'month' ? currentMonthLabel : 'All tracked dates'}
               </p>
             </div>
             <div className="text-right">
               <div className="font-display text-lg font-extrabold text-m3-on-surface tabular-nums leading-tight">
-                {formatINR(cycleTotalSpend)}
+                {formatINR(scopedTotalSpend)}
               </div>
               <div className="text-[11px] text-m3-on-surface-variant tabular-nums">
-                of {formatINR(scopedTotalBudget)} ({overallPercentUsed}%)
+                {scopedExpenses.length} {scopedExpenses.length === 1 ? 'entry' : 'entries'}
               </div>
             </div>
           </div>
 
-          <div className="mt-3 w-full h-2 rounded-full bg-m3-surface-container overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                cycleTotalSpend > scopedTotalBudget ? 'bg-m3-error' : 'bg-m3-primary'
+          <div className="inline-flex items-center p-0.5 rounded-full bg-m3-surface-container">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setOverviewScope('month');
+              }}
+              className={`min-h-[30px] px-3 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                overviewScope === 'month'
+                  ? 'bg-m3-surface text-m3-primary shadow-sm'
+                  : 'text-m3-on-surface-variant'
               }`}
-              style={{ width: `${Math.min(100, overallPercentUsed)}%` }}
-            />
+            >
+              This month
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setOverviewScope('all');
+              }}
+              className={`min-h-[30px] px-3 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                overviewScope === 'all'
+                  ? 'bg-m3-surface text-m3-primary shadow-sm'
+                  : 'text-m3-on-surface-variant'
+              }`}
+            >
+              All dates
+            </button>
           </div>
         </div>
 
-        {/* Spend per Category List for Current Cycle */}
+        {/* Spend per Category List */}
         <div className="divide-y divide-m3-outline-variant/35">
-          {cycleCategoryRows.map((row) => {
+          {categoryRows.map((row) => {
             const catStyle = CATEGORY_ICON[row.category] || DEFAULT_CATEGORY_ICON;
             const Icon = catStyle.icon;
             const hasSpend = row.total > 0;
@@ -294,7 +305,7 @@ export function LedgerSummaryAndTrends({
         </div>
       </section>
 
-      {/* SECTION 2: Trends (Recharts Monthly Spending per Household vs Budgets) */}
+      {/* SECTION 2: Trends (Recharts Monthly Spending per Household) */}
       <section className="rounded-[26px] bg-m3-surface border border-m3-outline-variant/55 p-4 space-y-5">
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -303,31 +314,31 @@ export function LedgerSummaryAndTrends({
               <span>Trends</span>
             </h2>
             <p className="text-xs text-m3-on-surface-variant mt-0.5">
-              Monthly spending per household vs defined budgets
+              Spending breakdown &amp; monthly history by household
             </p>
           </div>
         </div>
 
-        {/* Chart A: Current Cycle Spend vs Budget per Household */}
+        {/* Chart A: Household Spend (This Month vs All-Time) */}
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="font-display text-xs font-bold text-m3-on-surface-variant">
-              Current cycle: Spend vs Budget
+              By household
             </span>
             <div className="flex items-center gap-3 text-[11px] text-m3-on-surface-variant">
               <span className="inline-flex items-center gap-1">
                 <span
                   className="w-2.5 h-2.5 rounded-sm"
-                  style={{ backgroundColor: spendBarFill }}
+                  style={{ backgroundColor: monthBarFill }}
                 />
-                Spend
+                This month
               </span>
               <span className="inline-flex items-center gap-1">
                 <span
                   className="w-2.5 h-2.5 rounded-sm"
-                  style={{ backgroundColor: budgetBarFill }}
+                  style={{ backgroundColor: allTimeBarFill }}
                 />
-                Budget
+                All time
               </span>
             </div>
           </div>
@@ -335,7 +346,7 @@ export function LedgerSummaryAndTrends({
           <div className="w-full h-[200px]">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={budgetComparisonData}
+                data={householdSpendData}
                 margin={{ top: 8, right: 6, left: -14, bottom: 2 }}
                 barGap={6}
               >
@@ -363,21 +374,21 @@ export function LedgerSummaryAndTrends({
                   }
                   contentStyle={tooltipStyle}
                 />
-                <Bar dataKey="Budget" fill={budgetBarFill} radius={[8, 8, 0, 0]} maxBarSize={36} />
-                <Bar dataKey="Spend" fill={spendBarFill} radius={[8, 8, 0, 0]} maxBarSize={36} />
+                <Bar dataKey="This Month" fill={monthBarFill} radius={[8, 8, 0, 0]} maxBarSize={36} />
+                <Bar dataKey="All Time" fill={allTimeBarFill} radius={[8, 8, 0, 0]} maxBarSize={36} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Chart B: 6-Month Spending Trend by Household vs Budget Line */}
+        {/* Chart B: 6-Month Spending Trend by Household */}
         <div className="pt-4 border-t border-m3-outline-variant/40">
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <span className="font-display text-xs font-bold text-m3-on-surface-variant">
               6-month household trend
             </span>
             <span className="text-[11px] font-semibold text-m3-primary tabular-nums">
-              Budget: {formatINR(selectedTrendBudget)}/mo
+              6-mo total: {formatINR(trendSixMonthTotal)}
             </span>
           </div>
 
@@ -437,11 +448,6 @@ export function LedgerSummaryAndTrends({
                   tick={{ fontSize: 10, fill: yAxisTickColor }}
                   axisLine={false}
                   tickLine={false}
-                  domain={[
-                    0,
-                    (dataMax: number) =>
-                      Math.max(dataMax, selectedTrendBudget > 0 ? Math.ceil(selectedTrendBudget * 1.15) : 1000),
-                  ]}
                 />
                 <Tooltip
                   cursor={{ fill: isDark ? 'rgba(92, 225, 218, 0.08)' : 'rgba(0, 106, 106, 0.06)' }}
@@ -451,14 +457,6 @@ export function LedgerSummaryAndTrends({
                   ]}
                   contentStyle={tooltipStyle}
                 />
-                {selectedTrendBudget > 0 && (
-                  <ReferenceLine
-                    y={selectedTrendBudget}
-                    stroke={refLineColor}
-                    strokeDasharray="4 4"
-                    strokeWidth={1.5}
-                  />
-                )}
                 {activeHomesForTrend.map((home, idx) => (
                   <Bar
                     key={home.id}
@@ -478,24 +476,16 @@ export function LedgerSummaryAndTrends({
           </div>
 
           {/* Clean Legend */}
-          <div className="mt-2 flex items-center justify-between flex-wrap gap-2 text-[11px] text-m3-on-surface-variant">
-            <div className="flex items-center gap-3 flex-wrap">
-              {activeHomesForTrend.map((home, idx) => (
-                <span key={home.id} className="inline-flex items-center gap-1.5">
-                  <span
-                    className="w-2.5 h-2.5 rounded-sm shrink-0"
-                    style={{ backgroundColor: homeChartColors[idx % homeChartColors.length] }}
-                  />
-                  <span>{home.name}</span>
-                </span>
-              ))}
-            </div>
-            {selectedTrendBudget > 0 && (
-              <span className="inline-flex items-center gap-1.5 text-m3-error font-medium">
-                <span className="w-3 border-t-2 border-dashed border-m3-error" />
-                <span>Budget cap</span>
+          <div className="mt-2 flex items-center gap-3 flex-wrap text-[11px] text-m3-on-surface-variant">
+            {activeHomesForTrend.map((home, idx) => (
+              <span key={home.id} className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: homeChartColors[idx % homeChartColors.length] }}
+                />
+                <span>{home.name}</span>
               </span>
-            )}
+            ))}
           </div>
         </div>
       </section>

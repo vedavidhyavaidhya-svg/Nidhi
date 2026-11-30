@@ -1,15 +1,13 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { BellRing, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { auth } from './firebase';
 import { AdminDeleteRequestsModal } from './components/AdminDeleteRequestsModal';
 import { BottomNav } from './components/BottomNav';
-import {
-  EntryNotificationModal,
-  type EntryNotificationState,
-} from './components/EntryNotificationModal';
 import { LedgerModule } from './components/LedgerModule';
 import { LoginScreen } from './components/LoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PinLockScreen, type PinScreenMode } from './components/PinLockScreen';
 import { SettingsSheet } from './components/SettingsSheet';
 import { StepAmount } from './components/StepAmount';
 import { StepCategory } from './components/StepCategory';
@@ -37,6 +35,12 @@ import {
   type WizardStep,
 } from './types/expense';
 import {
+  clearAppLockConfig,
+  loadAppLockConfig,
+  setAppLockEnabled,
+  type AppLockConfig,
+} from './utils/appLock';
+import {
   cloudBatchRenameExpenseHomes,
   cloudClearAllExpenses,
   cloudCreateActivityLog,
@@ -51,6 +55,7 @@ import {
   cloudSyncMemberUidsAcrossCollections,
   cloudUpdateExpense,
   cloudUpdateLedgerConfig,
+  loadLedgerMembersByUids,
   loadUserPreferences,
   resolveUserLedgerAccess,
   saveUserPreferences,
@@ -63,13 +68,13 @@ import {
   type CloudMember,
 } from './utils/cloudSync';
 import {
-  computeHomeAllowance,
+  computeHomeSpendSummary,
   exportExpensesToCSV,
   formatDateDDMMYYYY,
   formatEntryDateTime12Hour,
   formatINR,
   getLocalDateString,
-  type HomeAllowanceSummary,
+  type HomeSpendSummary,
 } from './utils/finance';
 import {
   backupNidhiToGoogleSheet,
@@ -82,6 +87,17 @@ import {
   type LinkedSpreadsheetInfo,
 } from './utils/googleSheets';
 import { setHapticsEnabled, triggerHaptic } from './utils/haptics';
+import {
+  dismissNotificationBanner,
+  getLastSeenExpenseTimestamp,
+  getSystemNotificationPermission,
+  isNotificationBannerDismissed,
+  requestSystemNotificationPermission,
+  sendSystemNotification,
+  setExternalNotificationsEnabled,
+  setLastSeenExpenseTimestamp,
+  type SystemNotificationPermission,
+} from './utils/notifications';
 import { formatOrdinalDay, generateDueRecurringExpenses } from './utils/recurring';
 import {
   createActivityLogEntry,
@@ -154,9 +170,18 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteRequestsOpen, setDeleteRequestsOpen] = useState(false);
 
-  // Mandatory notification popup queue shown for every created, updated, auto-generated, or requested entry
-  const [entryNotificationQueue, setEntryNotificationQueue] = useState<EntryNotificationState[]>([]);
-  const activeEntryNotification = entryNotificationQueue[0] ?? null;
+  // 4-Digit PIN App Lock state (per-user device protection)
+  const [pinScreenMode, setPinScreenMode] = useState<'none' | PinScreenMode>('none');
+  const [appLockConfig, setAppLockConfig] = useState<AppLockConfig | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
+
+  // External OS notification permission state & one-tap activation banner
+  const [notifPermission, setNotifPermission] = useState<SystemNotificationPermission>(() =>
+    getSystemNotificationPermission()
+  );
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState<boolean>(() =>
+    isNotificationBannerDismissed()
+  );
 
   const [toast, setToast] = useState<{ message: string; undoRecord?: ExpenseRecord } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -179,6 +204,7 @@ export default function App() {
   const logMemberMapRef = useRef<Map<string, string[]>>(new Map());
   const recurringCheckedForSessionRef = useRef(false);
   const lastResolvedUidRef = useRef<string | null>(null);
+  const notifiedExpenseIdsRef = useRef<Set<string>>(new Set());
 
   settingsRef.current = settings;
   expensesRef.current = expenses;
@@ -291,6 +317,36 @@ export default function App() {
     }
   }, [isDark]);
 
+  // Open Ledger directly when user taps an external OS notification
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('open') === 'ledger') {
+      setActiveModule('ledger');
+      params.delete('open');
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
+    const handleCustomOpenLedger = () => setActiveModule('ledger');
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'NIDHI_OPEN_LEDGER') {
+        setActiveModule('ledger');
+      }
+    };
+
+    window.addEventListener('nidhi:open-ledger', handleCustomOpenLedger);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+    return () => {
+      window.removeEventListener('nidhi:open-ledger', handleCustomOpenLedger);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, []);
+
   // Persist local cache mirror
   useEffect(() => {
     setHapticsEnabled(settings.hapticsEnabled);
@@ -366,6 +422,17 @@ export default function App() {
           theme: userTheme,
           hapticsEnabled: userHaptics,
         }));
+
+        const lockCfg = loadAppLockConfig(user.uid);
+        setAppLockConfig(lockCfg);
+        if (!lockCfg) {
+          setPinScreenMode('setup');
+        } else if (lockCfg.enabled) {
+          setPinScreenMode('unlock');
+        } else {
+          setPinScreenMode('none');
+        }
+
         setAuthStatus('authorized');
 
         if (access.migratedLocalCount && access.migratedLocalCount > 0) {
@@ -406,6 +473,8 @@ export default function App() {
         }
       } else {
         lastResolvedUidRef.current = null;
+        notifiedExpenseIdsRef.current.clear();
+        hiddenAtRef.current = null;
         setGoogleUser(null);
         setHasGoogleToken(false);
         setAuthorizedRole('contributor');
@@ -414,11 +483,45 @@ export default function App() {
         setMemberUids([]);
         setMembers([]);
         setInvites([]);
+        setAppLockConfig(null);
+        setPinScreenMode('none');
         setAuthStatus('signed_out');
       }
     });
     return unsub;
   }, [resolveAccessForUser]);
+
+  // Auto-lock Nidhi when returning from background after configured inactivity timeout
+  useEffect(() => {
+    if (authStatus !== 'authorized' || !googleUser) return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+
+      if (document.visibilityState === 'visible') {
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (hiddenAt === null || isSigningInSheets || pinScreenMode !== 'none') return;
+
+        const cfg = loadAppLockConfig(googleUser.uid);
+        if (!cfg?.enabled) return;
+
+        const elapsedSeconds = (Date.now() - hiddenAt) / 1000;
+        if (elapsedSeconds >= cfg.autoLockSeconds) {
+          setPreviewTheme(null);
+          setSettingsOpen(false);
+          setDeleteRequestsOpen(false);
+          setPinScreenMode('unlock');
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [authStatus, googleUser, isSigningInSheets, pinScreenMode]);
 
   // Attach real-time Firestore listeners ONLY after user is authenticated & authorized
   useEffect(() => {
@@ -470,9 +573,75 @@ export default function App() {
     const unsubExpenses = subscribeToExpenses(
       uid,
       isBootstrapAdmin,
-      (list, docMemberMap) => {
+      (list, docMemberMap, meta) => {
         expenseMemberMapRef.current = docMemberMap;
         setExpenses(list);
+
+        const newestCreatedAt =
+          list.reduce(
+            (latest, item) => (item.createdAt > latest ? item.createdAt : latest),
+            ''
+          ) || new Date().toISOString();
+
+        if (meta.isInitial) {
+          const lastSeen = getLastSeenExpenseTimestamp(uid);
+          if (lastSeen) {
+            const missedRemote = list
+              .filter((rec) => {
+                const author = meta.authorUidMap.get(rec.id);
+                return (
+                  Boolean(author) &&
+                  author !== uid &&
+                  rec.createdAt > lastSeen &&
+                  !notifiedExpenseIdsRef.current.has(rec.id)
+                );
+              })
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+              .slice(-5);
+
+            if (missedRemote.length > 0) {
+              for (const rec of missedRemote) {
+                notifiedExpenseIdsRef.current.add(rec.id);
+              }
+              triggerHaptic('saveSuccess');
+
+              const latestMissed = missedRemote[missedRemote.length - 1];
+              const notifBody =
+                missedRemote.length === 1
+                  ? `${latestMissed.logger} added ${formatINR(latestMissed.amount)} · ${latestMissed.subCategory} (${latestMissed.home}) · ${formatEntryDateTime12Hour(latestMissed)}`
+                  : `${missedRemote.length} new expenses logged while away. Latest: ${latestMissed.logger} · ${formatINR(latestMissed.amount)} (${latestMissed.subCategory})`;
+              void sendSystemNotification('Nidhi · New Expense Added', notifBody, {
+                tag: `nidhi-exp-missed-${latestMissed.id}`,
+                url: '/?open=ledger',
+              });
+            }
+          }
+          setLastSeenExpenseTimestamp(uid, newestCreatedAt);
+        } else if (meta.newlyAdded.length > 0) {
+          const incomingRemote = meta.newlyAdded.filter(
+            (item) =>
+              Boolean(item.authorUid) &&
+              item.authorUid !== uid &&
+              !notifiedExpenseIdsRef.current.has(item.record.id)
+          );
+
+          if (incomingRemote.length > 0) {
+            triggerHaptic('saveSuccess');
+            for (const { record } of incomingRemote) {
+              notifiedExpenseIdsRef.current.add(record.id);
+              void sendSystemNotification(
+                'Nidhi · New Expense Added',
+                `${record.logger} added ${formatINR(record.amount)} · ${record.subCategory} (${record.home}) · ${formatEntryDateTime12Hour(record)}`,
+                {
+                  tag: `nidhi-exp-${record.id}`,
+                  url: '/?open=ledger',
+                }
+              );
+            }
+          }
+          setLastSeenExpenseTimestamp(uid, newestCreatedAt);
+        }
+
         if (isBootstrapAdmin && memberUidsRef.current.length > 0) {
           void cloudSyncMemberUidsAcrossCollections(
             memberUidsRef.current,
@@ -492,7 +661,7 @@ export default function App() {
         deleteReqMemberMapRef.current = docMemberMap;
         setDeleteRequests(list);
 
-        // Live Admin notification pulse when a new pending delete request arrives from a Contributor
+        // Live Admin external notification when a new pending delete request arrives from a Contributor
         const nextPending = list.filter((r) => r.status === 'pending').length;
         if (
           isAdminUser &&
@@ -500,7 +669,14 @@ export default function App() {
           nextPending > prevPendingDeleteCountRef.current
         ) {
           triggerHaptic('budgetWarning');
-          showToast('New delete request awaiting Admin approval');
+          void sendSystemNotification(
+            'Nidhi · Delete Request',
+            'A Contributor requested to delete an expense. Tap to review.',
+            {
+              tag: 'nidhi-delete-request',
+              url: '/?open=ledger',
+            }
+          );
         }
         prevPendingDeleteCountRef.current = nextPending;
 
@@ -544,6 +720,22 @@ export default function App() {
     };
   }, [authStatus, authorizedRole, googleUser, isBootstrapAdmin, reportCloudError, showToast]);
 
+  // For Contributors, load logged-in household members from workspace memberUids via allowed getDoc reads
+  useEffect(() => {
+    if (authStatus !== 'authorized' || authorizedRole === 'admin' || memberUids.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void loadLedgerMembersByUids(memberUids).then((list) => {
+      if (!cancelled && list.length > 0) {
+        setMembers(list);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, authorizedRole, memberUids]);
+
   useEffect(() => {
     const exists = settings.homes.some((h) => h.name === draft.home);
     if (!exists && settings.homes.length > 0) {
@@ -556,9 +748,9 @@ export default function App() {
     return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : 0;
   }, [draft.rawAmount]);
 
-  const baseAllowance = useMemo(
-    () => computeHomeAllowance(draft.home, expenses, settings),
-    [draft.home, expenses, settings]
+  const baseSpend = useMemo(
+    () => computeHomeSpendSummary(draft.home, expenses),
+    [draft.home, expenses]
   );
 
   const activeDraftForMath = useMemo(() => {
@@ -566,23 +758,22 @@ export default function App() {
     return { amount: numericAmount, home: draft.home, date: draft.date };
   }, [savedRecord, numericAmount, draft.home, draft.date]);
 
-  const liveAllowance = useMemo(
-    () => computeHomeAllowance(draft.home, expenses, settings, activeDraftForMath),
-    [draft.home, expenses, settings, activeDraftForMath]
+  const liveSpend = useMemo(
+    () => computeHomeSpendSummary(draft.home, expenses, activeDraftForMath),
+    [draft.home, expenses, activeDraftForMath]
   );
 
   const step4HomeSummaries = useMemo(() => {
-    const map: Record<string, HomeAllowanceSummary> = {};
+    const map: Record<string, HomeSpendSummary> = {};
     for (const h of settings.homes) {
-      map[h.name] = computeHomeAllowance(
+      map[h.name] = computeHomeSpendSummary(
         h.name,
         expenses,
-        settings,
         numericAmount > 0 ? { amount: numericAmount, home: h.name, date: draft.date } : undefined
       );
     }
     return map;
-  }, [expenses, settings, numericAmount, draft.date]);
+  }, [expenses, settings.homes, numericAmount, draft.date]);
 
   const handleKeypadPress = useCallback((key: string) => {
     triggerHaptic('keypad');
@@ -643,12 +834,12 @@ export default function App() {
   useEffect(() => {
     if (
       authStatus !== 'authorized' ||
+      pinScreenMode !== 'none' ||
       activeModule !== 'entry' ||
       step !== 1 ||
       settingsOpen ||
       deleteRequestsOpen ||
-      savedRecord ||
-      activeEntryNotification
+      savedRecord
     ) {
       return;
     }
@@ -677,12 +868,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     authStatus,
+    pinScreenMode,
     activeModule,
     step,
     settingsOpen,
     deleteRequestsOpen,
     savedRecord,
-    activeEntryNotification,
     numericAmount,
     handleKeypadPress,
     handleBackspace,
@@ -785,38 +976,23 @@ export default function App() {
     goBackToStep(targetStep);
   };
 
-  const triggerMandatoryEntryNotification = useCallback(
-    (
-      record: ExpenseRecord,
-      updatedExpenses: ExpenseRecord[],
-      mode: 'created' | 'updated' | 'recurring' | 'delete_requested',
-      activeSettings: AppSettings = settingsRef.current
-    ) => {
-      const updatedAllowance = computeHomeAllowance(record.home, updatedExpenses, activeSettings);
-      const dailyUsagePct =
-        updatedAllowance.startOfDayQuota > 0
-          ? Math.round((updatedAllowance.todaysSpend / updatedAllowance.startOfDayQuota) * 100)
-          : updatedAllowance.todaysSpend > 0
-            ? 100
-            : 0;
-      const exceededOrAlert =
-        mode === 'delete_requested' ||
-        updatedAllowance.dailyAllowance < 0 ||
-        dailyUsagePct >= activeSettings.budgetAlertThreshold ||
-        updatedAllowance.percentUsed >= activeSettings.budgetAlertThreshold;
-
-      triggerHaptic(exceededOrAlert ? 'budgetWarning' : 'saveSuccess');
-      setEntryNotificationQueue((prev) => [
-        ...prev,
-        {
-          record,
-          allowance: updatedAllowance,
-          mode,
-        },
-      ]);
-    },
-    []
-  );
+  const handleEnableExternalNotificationsBanner = async () => {
+    triggerHaptic('selection');
+    const nextPerm = await requestSystemNotificationPermission();
+    setNotifPermission(nextPerm);
+    if (nextPerm === 'granted') {
+      setExternalNotificationsEnabled(true);
+      triggerHaptic('saveSuccess');
+      void sendSystemNotification(
+        'Nidhi · External Notifications Enabled',
+        'Both Admin and Contributor alerts will now appear in your device notification bar.',
+        { tag: 'nidhi-notif-enabled', force: true }
+      );
+      showToast('External device notifications enabled');
+    } else if (nextPerm === 'denied') {
+      showToast('Notifications blocked in browser settings');
+    }
+  };
 
   const runRecurringAutoGeneration = useCallback(
     (targetSettings: AppSettings, targetExpenses: ExpenseRecord[]) => {
@@ -840,26 +1016,13 @@ export default function App() {
         setExpenses(mergedExpenses);
 
         const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [user.uid];
-        let anyAlert = false;
-        const queued: EntryNotificationState[] = result.generatedEntries.map((record) => {
+        for (const record of result.generatedEntries) {
+          notifiedExpenseIdsRef.current.add(record.id);
+          setLastSeenExpenseTimestamp(user.uid, record.createdAt);
+
           void cloudCreateExpense(record, user.uid, uids).catch((err) =>
             console.error('Failed to sync auto-recurring expense:', err)
           );
-
-          const updatedAllowance = computeHomeAllowance(record.home, mergedExpenses, updatedSettings);
-          const dailyUsagePct =
-            updatedAllowance.startOfDayQuota > 0
-              ? Math.round((updatedAllowance.todaysSpend / updatedAllowance.startOfDayQuota) * 100)
-              : updatedAllowance.todaysSpend > 0
-                ? 100
-                : 0;
-          if (
-            updatedAllowance.dailyAllowance < 0 ||
-            dailyUsagePct >= updatedSettings.budgetAlertThreshold ||
-            updatedAllowance.percentUsed >= updatedSettings.budgetAlertThreshold
-          ) {
-            anyAlert = true;
-          }
 
           appendLog(
             'recurring_auto_logged',
@@ -867,15 +1030,17 @@ export default function App() {
             `${record.subCategory} · ${record.category} · ${record.home} · ${formatEntryDateTime12Hour(record)}`
           );
 
-          return {
-            record,
-            allowance: updatedAllowance,
-            mode: 'recurring',
-          };
-        });
+          void sendSystemNotification(
+            'Nidhi · Recurring Expense Logged',
+            `${formatINR(record.amount)} · ${record.subCategory} (${record.home}) · ${formatEntryDateTime12Hour(record)}`,
+            {
+              tag: `nidhi-exp-${record.id}`,
+              url: '/?open=ledger',
+            }
+          );
+        }
 
-        triggerHaptic(anyAlert ? 'budgetWarning' : 'saveSuccess');
-        setEntryNotificationQueue((prev) => [...prev, ...queued]);
+        triggerHaptic('saveSuccess');
       }
 
       return true;
@@ -937,11 +1102,14 @@ export default function App() {
       paymentMode: draft.paymentMode,
       date: draft.date,
       logger: activeActorName,
+      authorUid: googleUser.uid,
       note: draft.note.trim(),
       createdAt: new Date().toISOString(),
     };
 
     const nextExpenses = [newRecord, ...expenses];
+    notifiedExpenseIdsRef.current.add(newRecord.id);
+    setLastSeenExpenseTimestamp(googleUser.uid, newRecord.createdAt);
     setExpenses(nextExpenses);
     setSavedRecord(newRecord);
 
@@ -955,7 +1123,15 @@ export default function App() {
       `Added expense ${formatINR(newRecord.amount)}`,
       `${newRecord.subCategory} · ${newRecord.category} · ${newRecord.home} · ${newRecord.paymentMode}${newRecord.note ? ` · Note: "${newRecord.note}"` : ''} · ${formatEntryDateTime12Hour(newRecord)}`
     );
-    triggerMandatoryEntryNotification(newRecord, nextExpenses, 'created');
+    triggerHaptic('saveSuccess');
+    void sendSystemNotification(
+      'Nidhi · Expense Recorded',
+      `${newRecord.logger} added ${formatINR(newRecord.amount)} · ${newRecord.subCategory} (${newRecord.home}) · ${formatEntryDateTime12Hour(newRecord)}`,
+      {
+        tag: `nidhi-exp-${newRecord.id}`,
+        url: '/?open=ledger',
+      }
+    );
   };
 
   const handleLogAnother = () => {
@@ -1025,22 +1201,6 @@ export default function App() {
     }
 
     // Admin shared settings diff logging
-    if (prev.budgetAlertThreshold !== next.budgetAlertThreshold) {
-      appendLog(
-        'alert_limit_changed',
-        `Budget alert limit set to ${next.budgetAlertThreshold}%`,
-        `${prev.budgetAlertThreshold}% → ${next.budgetAlertThreshold}%`
-      );
-    }
-
-    if (prev.cycleStartDate !== next.cycleStartDate || prev.cycleEndDate !== next.cycleEndDate) {
-      appendLog(
-        'cycle_dates_changed',
-        'Updated budget cycle dates',
-        `${formatDateDDMMYYYY(prev.cycleStartDate)}–${formatDateDDMMYYYY(prev.cycleEndDate)} → ${formatDateDDMMYYYY(next.cycleStartDate)}–${formatDateDDMMYYYY(next.cycleEndDate)}`
-      );
-    }
-
     const prevHomesById = new Map(prev.homes.map((h) => [h.id, h]));
     const nextHomesById = new Map(next.homes.map((h) => [h.id, h]));
 
@@ -1050,19 +1210,10 @@ export default function App() {
         appendLog(
           'home_added',
           `Added home "${h.name}"`,
-          `Monthly budget: ${formatINR(h.monthlyBudget)}`
+          'Available across expense wizard & ledger'
         );
-      } else {
-        if (old.name !== h.name) {
-          appendLog('home_renamed', `Renamed home "${old.name}"`, `${old.name} → ${h.name}`);
-        }
-        if (old.monthlyBudget !== h.monthlyBudget) {
-          appendLog(
-            'budget_changed',
-            `Updated ${h.name} monthly budget`,
-            `${formatINR(old.monthlyBudget)} → ${formatINR(h.monthlyBudget)}`
-          );
-        }
+      } else if (old.name !== h.name) {
+        appendLog('home_renamed', `Renamed home "${old.name}"`, `${old.name} → ${h.name}`);
       }
     }
     for (const old of prev.homes) {
@@ -1070,7 +1221,7 @@ export default function App() {
         appendLog(
           'home_removed',
           `Removed home "${old.name}"`,
-          `Previous budget: ${formatINR(old.monthlyBudget)}`
+          'Removed from household list'
         );
       }
     }
@@ -1212,7 +1363,16 @@ export default function App() {
       `Edited entry ${formatINR(updated.amount)} (${updated.subCategory})`,
       changes.length > 0 ? changes.join(' · ') : `${updated.home} · ${formatEntryDateTime12Hour(updated)}`
     );
-    triggerMandatoryEntryNotification(updated, nextExpenses, 'updated');
+    triggerHaptic('saveSuccess');
+    void sendSystemNotification(
+      'Nidhi · Expense Updated',
+      `${activeActorName} updated ${formatINR(updated.amount)} · ${updated.subCategory} (${updated.home})`,
+      {
+        tag: `nidhi-exp-upd-${updated.id}`,
+        url: '/?open=ledger',
+      }
+    );
+    showToast(`Updated ${formatINR(updated.amount)} (${updated.subCategory})`);
   };
 
   const handleDeleteExpense = (id: string) => {
@@ -1284,7 +1444,16 @@ export default function App() {
       `Requested Admin to delete ${formatINR(record.amount)}`,
       `${record.subCategory} · ${record.home}${reason ? ` · Reason: "${reason}"` : ''}`
     );
-    triggerMandatoryEntryNotification(record, expenses, 'delete_requested');
+    triggerHaptic('selection');
+    void sendSystemNotification(
+      'Nidhi · Delete Requested',
+      `Sent delete request for ${formatINR(record.amount)} (${record.subCategory}) to Admin.`,
+      {
+        tag: `nidhi-delreq-${reqId}`,
+        url: '/?open=ledger',
+      }
+    );
+    showToast('Delete request sent to Admin');
   };
 
   const handleApproveDeleteRequest = (requestId: string) => {
@@ -1451,12 +1620,46 @@ export default function App() {
       appendLog('google_signed_out', 'Signed out of Nidhi', prevEmail);
     }
     lastResolvedUidRef.current = null;
+    notifiedExpenseIdsRef.current.clear();
+    hiddenAtRef.current = null;
     setSettingsOpen(false);
     setDeleteRequestsOpen(false);
+    setPinScreenMode('none');
+    setAppLockConfig(null);
     await googleSignOut();
     setGoogleUser(null);
     setHasGoogleToken(false);
     setAuthStatus('signed_out');
+  };
+
+  const handlePinScreenSuccess = () => {
+    if (!googleUser) return;
+    const mode = pinScreenMode;
+    if (mode === 'setup') {
+      setAppLockConfig(loadAppLockConfig(googleUser.uid));
+      setPinScreenMode('none');
+      showToast('4-digit app lock PIN saved');
+    } else if (mode === 'unlock') {
+      setPinScreenMode('none');
+    } else if (mode === 'change') {
+      setAppLockConfig(loadAppLockConfig(googleUser.uid));
+      setPinScreenMode('none');
+      showToast('App lock PIN updated');
+    } else if (mode === 'verify_disable') {
+      const next = setAppLockEnabled(googleUser.uid, false);
+      setAppLockConfig(next);
+      setPinScreenMode('none');
+      showToast('App lock turned off');
+    }
+  };
+
+  const handleForgotPinSignOut = () => {
+    if (googleUser) {
+      clearAppLockConfig(googleUser.uid);
+    }
+    setAppLockConfig(null);
+    setPinScreenMode('none');
+    void handleAppSignOut();
   };
 
   // Admin Member & Invite management
@@ -1669,11 +1872,59 @@ export default function App() {
     );
   }
 
+  // Mandatory 4-Digit PIN Setup / Unlock Gate (hides all financial data underneath while locked)
+  if (pinScreenMode === 'setup' || pinScreenMode === 'unlock') {
+    return (
+      <>
+        <OfflineIndicator />
+        <PinLockScreen
+          key={pinScreenMode}
+          mode={pinScreenMode}
+          uid={googleUser.uid}
+          userName={activeActorName}
+          userEmail={googleUser.email || ''}
+          onSuccess={handlePinScreenSuccess}
+          onForgotPinSignOut={pinScreenMode === 'unlock' ? handleForgotPinSignOut : undefined}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] w-full bg-m3-canvas flex justify-center sm:py-4 sm:px-3 transition-colors duration-200">
       <OfflineIndicator />
       {/* Mobile-First Single-Column App Shell (max-w 430px centered on desktop, full-bleed on mobile) */}
       <div className="w-full max-w-[430px] h-[100dvh] sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(0,42,42,0.16)] sm:border sm:border-m3-outline-variant/50 flex flex-col overflow-hidden relative transition-colors duration-200">
+        {notifPermission === 'default' && !notifBannerDismissed && (
+          <div className="px-3.5 py-2 bg-m3-primary-container/75 border-b border-m3-outline-variant/45 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <BellRing className="w-3.5 h-3.5 text-m3-on-primary-container shrink-0" />
+              <span className="text-[11px] font-semibold text-m3-on-primary-container truncate">
+                Enable external device alerts for new expenses
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleEnableExternalNotificationsBanner()}
+                className="h-7 px-2.5 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-[11px] font-bold cursor-pointer"
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss notification prompt"
+                onClick={() => {
+                  dismissNotificationBanner();
+                  setNotifBannerDismissed(true);
+                }}
+                className="w-7 h-7 rounded-full flex items-center justify-center text-m3-on-primary-container/80 hover:bg-m3-primary/15 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeModule === 'entry' ? (
           <>
             <TopHeader
@@ -1681,8 +1932,7 @@ export default function App() {
               activeHome={draft.home}
               activeRole={settings.activeRole}
               pendingDeleteCount={pendingDeleteCount}
-              allowance={liveAllowance}
-              budgetAlertThreshold={settings.budgetAlertThreshold}
+              spendSummary={liveSpend}
               onToggleHome={handleToggleHomeInHeader}
               onOpenDeleteRequests={() => {
                 triggerHaptic('selection');
@@ -1709,8 +1959,8 @@ export default function App() {
                 <StepAmount
                   rawAmount={draft.rawAmount}
                   numericAmount={numericAmount}
-                  baseAllowance={baseAllowance}
-                  liveAllowance={liveAllowance}
+                  baseSpend={baseSpend}
+                  liveSpend={liveSpend}
                   onKeyPress={handleKeypadPress}
                   onBackspace={handleBackspace}
                   onClear={handleClearAmount}
@@ -1778,8 +2028,8 @@ export default function App() {
                   draft={draft}
                   activeLogger={activeActorName}
                   numericAmount={numericAmount}
-                  baseAllowance={baseAllowance}
-                  liveAllowance={liveAllowance}
+                  baseSpend={baseSpend}
+                  liveSpend={liveSpend}
                   savedRecord={savedRecord}
                   onChangeNote={(note) => setDraft((prev) => ({ ...prev, note }))}
                   onEditStep={handleJumpToStep}
@@ -1797,6 +2047,9 @@ export default function App() {
             activityLogs={activityLogs}
             deleteRequests={deleteRequests}
             settings={settings}
+            members={members}
+            currentUserUid={googleUser.uid}
+            currentUserName={activeActorName}
             categories={allCategories}
             customSubs={customSubs}
             isDark={isDark}
@@ -1853,9 +2106,33 @@ export default function App() {
           isSigningInGoogle={isSigningInSheets}
           members={members}
           invites={invites}
+          appLockConfig={appLockConfig}
+          onAppLockConfigChanged={(cfg) => setAppLockConfig(cfg)}
+          onStartPinSetup={() => {
+            setPreviewTheme(null);
+            setSettingsOpen(false);
+            setPinScreenMode('setup');
+          }}
+          onStartPinChange={() => {
+            setPreviewTheme(null);
+            setSettingsOpen(false);
+            setPinScreenMode('change');
+          }}
+          onRequestDisableAppLock={() => {
+            setPreviewTheme(null);
+            setSettingsOpen(false);
+            setPinScreenMode('verify_disable');
+          }}
+          onLockNow={() => {
+            setPreviewTheme(null);
+            setSettingsOpen(false);
+            setDeleteRequestsOpen(false);
+            setPinScreenMode('unlock');
+          }}
           onClose={() => {
             setPreviewTheme(null);
             setSettingsOpen(false);
+            setNotifPermission(getSystemNotificationPermission());
           }}
           onPreviewTheme={(nextTheme) => setPreviewTheme(nextTheme)}
           onSaveSettings={handleSaveSettings}
@@ -1885,17 +2162,19 @@ export default function App() {
         onReject={handleRejectDeleteRequest}
       />
 
-      {/* Mandatory Notification Popup for Every Entry */}
-      <EntryNotificationModal
-        notification={activeEntryNotification}
-        queueRemaining={Math.max(0, entryNotificationQueue.length - 1)}
-        budgetAlertThreshold={settings.budgetAlertThreshold}
-        onAcknowledge={() => setEntryNotificationQueue((prev) => prev.slice(1))}
-        onViewLedger={() => {
-          setEntryNotificationQueue((prev) => prev.slice(1));
-          setActiveModule('ledger');
-        }}
-      />
+      {/* PIN Change / Disable Verification Overlay */}
+      {(pinScreenMode === 'change' || pinScreenMode === 'verify_disable') && (
+        <PinLockScreen
+          key={pinScreenMode}
+          mode={pinScreenMode}
+          uid={googleUser.uid}
+          userName={activeActorName}
+          userEmail={googleUser.email || ''}
+          onSuccess={handlePinScreenSuccess}
+          onCancel={() => setPinScreenMode('none')}
+          onForgotPinSignOut={handleForgotPinSignOut}
+        />
+      )}
     </div>
   );
 }

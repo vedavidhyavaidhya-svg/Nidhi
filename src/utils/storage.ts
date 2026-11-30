@@ -86,7 +86,7 @@ export function createActivityLogEntry(params: {
 
 export function getDefaultSettings(): AppSettings {
   return {
-    activeLogger: 'Prabhu',
+    activeLogger: 'User',
     activeRole: 'admin',
     homes: DEFAULT_HOMES.map((h) => ({ ...h })),
     cycleStartDate: getDefaultCycleStartDate(),
@@ -280,7 +280,10 @@ export function loadExpenses(): ExpenseRecord[] {
         paymentMode: item.paymentMode || 'UPI',
         date: item.date || getLocalDateString(),
         logger:
-          typeof item.logger === 'string' && item.logger.trim() ? item.logger.trim() : 'Prabhu',
+          typeof item.logger === 'string' && item.logger.trim() ? item.logger.trim() : 'User',
+        ...(typeof item.authorUid === 'string' && item.authorUid.trim()
+          ? { authorUid: item.authorUid.trim() }
+          : {}),
         note: typeof item.note === 'string' ? item.note : '',
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
         ...(typeof item.recurringRuleId === 'string' && item.recurringRuleId.trim()
@@ -365,7 +368,7 @@ export function loadActivityLogs(): ActivityLogEntry[] {
         action: item.action || 'settings_updated',
         title: item.title,
         details: typeof item.details === 'string' ? item.details : '',
-        actor: typeof item.actor === 'string' && item.actor.trim() ? item.actor.trim() : 'Prabhu',
+        actor: typeof item.actor === 'string' && item.actor.trim() ? item.actor.trim() : 'User',
         role: item.role === 'contributor' ? 'contributor' : 'admin',
       }));
   } catch {

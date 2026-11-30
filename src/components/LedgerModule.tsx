@@ -28,7 +28,6 @@ import {
 import { useMemo, useState, type ComponentType, type FormEvent } from 'react';
 import {
   CATEGORIES,
-  LOGGERS,
   PAYMENT_MODES,
   SUB_CATEGORIES,
   type ActivityActionType,
@@ -41,12 +40,12 @@ import {
   type Household,
   type PaymentMode,
 } from '../types/expense';
+import type { CloudMember } from '../utils/cloudSync';
 import {
-  computeHomeAllowance,
+  computeHomeSpendSummary,
   formatDateDDMMYYYY,
   formatEntryDateTime12Hour,
   formatINR,
-  getDaysRemaining,
   getDefaultCycleStartDate,
   getLocalDateString,
   groupExpensesByDate,
@@ -61,6 +60,9 @@ interface LedgerModuleProps {
   activityLogs: ActivityLogEntry[];
   deleteRequests: DeleteRequest[];
   settings: AppSettings;
+  members: CloudMember[];
+  currentUserUid: string;
+  currentUserName: string;
   categories: ExpenseCategory[];
   customSubs: CustomSubCategoryMap;
   isDark: boolean;
@@ -130,6 +132,9 @@ export function LedgerModule({
   activityLogs,
   deleteRequests,
   settings,
+  members,
+  currentUserUid,
+  currentUserName,
   categories,
   customSubs,
   isDark,
@@ -156,7 +161,6 @@ export function LedgerModule({
   const [editingRecord, setEditingRecord] = useState<ExpenseRecord | null>(null);
   const [requestDeleteTarget, setRequestDeleteTarget] = useState<ExpenseRecord | null>(null);
 
-  const daysRemaining = getDaysRemaining(settings.cycleEndDate);
   const todayStr = getLocalDateString();
   const isAdmin = settings.activeRole === 'admin';
 
@@ -176,25 +180,52 @@ export function LedgerModule({
     () =>
       settings.homes.map((h) => ({
         config: h,
-        summary: computeHomeAllowance(h.name, expenses, settings),
+        summary: computeHomeSpendSummary(h.name, expenses),
       })),
-    [settings, expenses]
+    [settings.homes, expenses]
   );
 
-  // Include default loggers, active logger, and any logger found on historical expenses
-  const availableLoggers = useMemo(() => {
-    const names = new Set<string>([...LOGGERS, settings.activeLogger]);
-    for (const e of expenses) {
-      if (e.logger) names.add(e.logger);
+  // Show ONLY real users who have logged into the app (signed-in household members)
+  const loggedInUsers = useMemo(() => {
+    const byUid = new Map<string, { uid: string; displayName: string; role: 'admin' | 'contributor' }>();
+    for (const m of members) {
+      if (m.uid && m.displayName.trim()) {
+        byUid.set(m.uid, {
+          uid: m.uid,
+          displayName: m.displayName.trim(),
+          role: m.role,
+        });
+      }
     }
-    return Array.from(names);
-  }, [expenses, settings.activeLogger]);
+    if (currentUserUid && !byUid.has(currentUserUid)) {
+      byUid.set(currentUserUid, {
+        uid: currentUserUid,
+        displayName: currentUserName.trim() || 'User',
+        role: settings.activeRole,
+      });
+    }
+    return Array.from(byUid.values()).sort((a, b) => {
+      if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [members, currentUserUid, currentUserName, settings.activeRole]);
+
+  const selectedMember = useMemo(
+    () => (loggerFilter === 'All' ? null : loggedInUsers.find((u) => u.uid === loggerFilter) ?? null),
+    [loggerFilter, loggedInUsers]
+  );
 
   const preCategoryExpenses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return expenses.filter((item) => {
       if (homeFilter !== 'All' && item.home !== homeFilter) return false;
-      if (loggerFilter !== 'All' && item.logger !== loggerFilter) return false;
+      if (selectedMember) {
+        const matchesAuthorUid = Boolean(item.authorUid) && item.authorUid === selectedMember.uid;
+        const matchesDisplayName =
+          !item.authorUid &&
+          item.logger.trim().toLowerCase() === selectedMember.displayName.toLowerCase();
+        if (!matchesAuthorUid && !matchesDisplayName) return false;
+      }
       if (fromDate && item.date < fromDate) return false;
       if (toDate && item.date > toDate) return false;
       if (q) {
@@ -204,7 +235,7 @@ export function LedgerModule({
       }
       return true;
     });
-  }, [expenses, homeFilter, loggerFilter, fromDate, toDate, searchQuery]);
+  }, [expenses, homeFilter, selectedMember, fromDate, toDate, searchQuery]);
 
   const categoryCounts = useMemo(() => {
     const counts: Partial<Record<ExpenseCategory, number>> = {};
@@ -246,7 +277,7 @@ export function LedgerModule({
     return 'Between dates';
   }, [fromDate, toDate]);
 
-  const applyPresetRange = (preset: 'cycle' | 'month' | '7d' | 'all') => {
+  const applyPresetRange = (preset: 'today' | 'month' | '7d' | 'all') => {
     triggerHaptic('selection');
     if (preset === 'all') {
       setFromDate('');
@@ -254,14 +285,13 @@ export function LedgerModule({
       onLogAction('filter_changed', 'Cleared date filter', 'Showing all dates in Nidhi ledger');
       return;
     }
-    if (preset === 'cycle') {
-      const start = settings.cycleStartDate || getDefaultCycleStartDate();
-      setFromDate(start);
-      setToDate(settings.cycleEndDate);
+    if (preset === 'today') {
+      setFromDate(todayStr);
+      setToDate(todayStr);
       onLogAction(
         'filter_changed',
-        'Filtered by current cycle',
-        `${formatDateDDMMYYYY(start)} to ${formatDateDDMMYYYY(settings.cycleEndDate)}`
+        'Filtered today',
+        formatDateDDMMYYYY(todayStr)
       );
       return;
     }
@@ -271,7 +301,7 @@ export function LedgerModule({
       setToDate(todayStr);
       onLogAction(
         'filter_changed',
-        'Filtered from Day 1',
+        'Filtered this month',
         `${formatDateDDMMYYYY(start)} to ${formatDateDDMMYYYY(todayStr)}`
       );
       return;
@@ -309,7 +339,8 @@ export function LedgerModule({
               Nidhi
             </h1>
             <p className="text-xs text-m3-on-surface-variant">
-              {isAdmin ? 'Admin' : 'Contributor'} · {daysRemaining}d left in cycle
+              {isAdmin ? 'Admin' : 'Contributor'} · {expenses.length}{' '}
+              {expenses.length === 1 ? 'entry' : 'entries'} tracked
             </p>
           </div>
 
@@ -493,7 +524,7 @@ export function LedgerModule({
           </button>
         )}
 
-        {/* Dynamic Household Live Safe-to-Spend Summary Cards (Tappable to filter) */}
+        {/* Dynamic Household Spend Summary Cards (Tappable to filter, zero budget caps) */}
         <div
           className={
             homeSummaries.length <= 2
@@ -503,8 +534,6 @@ export function LedgerModule({
         >
           {homeSummaries.map(({ config, summary: s }, idx) => {
             const isSelected = homeFilter === config.name;
-            const isOverDaily = s.dailyAllowance < 0;
-            const isOverMonthly = s.remainingBudget < 0;
             const Icon = getHomeIcon(config, idx);
 
             return (
@@ -534,40 +563,26 @@ export function LedgerModule({
 
                 <div
                   className={`font-display text-base font-extrabold tabular-nums leading-tight ${
-                    isOverDaily
-                      ? 'text-m3-error'
-                      : isSelected
-                        ? 'text-m3-on-primary-container'
-                        : 'text-m3-primary'
+                    isSelected ? 'text-m3-on-primary-container' : 'text-m3-primary'
                   }`}
                 >
-                  {isOverDaily
-                    ? `${formatINR(Math.abs(s.dailyAllowance))} over`
-                    : `${formatINR(s.dailyAllowance)}`}
+                  {formatINR(s.thisMonthSpend)}
                 </div>
                 <div
                   className={`text-[11px] mt-0.5 ${
                     isSelected ? 'text-m3-on-primary-container/75' : 'text-m3-on-surface-variant'
                   }`}
                 >
-                  {isOverDaily ? 'today allowance' : 'left today'}
-                </div>
-
-                <div className="mt-2.5 w-full h-1.5 rounded-full bg-black/8 dark:bg-white/15 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${
-                      isOverMonthly ? 'bg-m3-error' : 'bg-m3-primary'
-                    }`}
-                    style={{ width: `${Math.min(100, s.percentUsed)}%` }}
-                  />
+                  this month
                 </div>
 
                 <div
-                  className={`mt-1.5 text-[11px] tabular-nums truncate ${
-                    isSelected ? 'text-m3-on-primary-container/80' : 'text-m3-on-surface-variant'
+                  className={`mt-2 pt-2 border-t border-black/8 dark:border-white/10 text-[11px] tabular-nums flex items-center justify-between gap-1 ${
+                    isSelected ? 'text-m3-on-primary-container/85' : 'text-m3-on-surface-variant'
                   }`}
                 >
-                  {formatINR(s.cycleSpend)} / {formatINR(s.monthlyBudget)}
+                  <span className="truncate">Today: {formatINR(s.todaysSpend)}</span>
+                  <span className="shrink-0 opacity-80">{s.totalCount}</span>
                 </div>
               </button>
             );
@@ -593,15 +608,30 @@ export function LedgerModule({
               <span>{dateRangeLabel}</span>
             </button>
 
-            {(['All', ...availableLoggers] as LoggerFilter[]).map((lg) => {
-              const active = loggerFilter === lg;
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setLoggerFilter('All');
+              }}
+              className={`min-h-[36px] px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                loggerFilter === 'All'
+                  ? 'bg-m3-secondary-container text-m3-on-secondary-container'
+                  : 'bg-m3-surface border border-m3-outline-variant/60 text-m3-on-surface-variant hover:text-m3-on-surface'
+              }`}
+            >
+              All users
+            </button>
+
+            {loggedInUsers.map((user) => {
+              const active = loggerFilter === user.uid;
               return (
                 <button
-                  key={lg}
+                  key={user.uid}
                   type="button"
                   onClick={() => {
                     triggerHaptic('selection');
-                    setLoggerFilter(lg);
+                    setLoggerFilter((prev) => (prev === user.uid ? 'All' : user.uid));
                   }}
                   className={`min-h-[36px] px-3 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     active
@@ -609,7 +639,7 @@ export function LedgerModule({
                       : 'bg-m3-surface border border-m3-outline-variant/60 text-m3-on-surface-variant hover:text-m3-on-surface'
                   }`}
                 >
-                  {lg === 'All' ? 'All users' : lg}
+                  {user.displayName}
                 </button>
               );
             })}
@@ -688,17 +718,10 @@ export function LedgerModule({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => applyPresetRange('cycle')}
+                  onClick={() => applyPresetRange('today')}
                   className="px-3 py-1.5 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-[11px] font-semibold text-m3-on-surface cursor-pointer"
                 >
-                  This cycle
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPresetRange('month')}
-                  className="px-3 py-1.5 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-[11px] font-semibold text-m3-on-surface cursor-pointer"
-                >
-                  From Day 1
+                  Today
                 </button>
                 <button
                   type="button"
@@ -706,6 +729,13 @@ export function LedgerModule({
                   className="px-3 py-1.5 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-[11px] font-semibold text-m3-on-surface cursor-pointer"
                 >
                   Last 7 days
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyPresetRange('month')}
+                  className="px-3 py-1.5 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-[11px] font-semibold text-m3-on-surface cursor-pointer"
+                >
+                  This month
                 </button>
                 {hasDateRange && (
                   <button

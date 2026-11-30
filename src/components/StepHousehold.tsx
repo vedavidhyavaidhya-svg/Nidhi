@@ -1,11 +1,11 @@
 import { ArrowLeft, ArrowRight, Building2, Check, HeartHandshake, Home } from 'lucide-react';
 import type { HomeConfig, Household } from '../types/expense';
-import { formatINR, type HomeAllowanceSummary } from '../utils/finance';
+import { formatINR, type HomeSpendSummary } from '../utils/finance';
 
 interface StepHouseholdProps {
   homes: HomeConfig[];
   selectedHome: Household;
-  homeSummaries: Record<string, HomeAllowanceSummary>;
+  homeSummaries: Record<string, HomeSpendSummary>;
   onSelectHome: (home: Household) => void;
   onBack: () => void;
   onNext: () => void;
@@ -34,7 +34,7 @@ export function StepHousehold({
           Which household?
         </h1>
         <p className="text-sm text-m3-on-surface-variant mb-4">
-          Previewing live daily allowance after this expense.
+          Choose the household to record this expense under.
         </p>
 
         <div className="space-y-3">
@@ -44,21 +44,19 @@ export function StepHousehold({
 
             const isSelected = selectedHome === home.name;
             const Icon = getHomeIcon(home, idx);
-            const isOverDaily = summary.dailyAllowance < 0;
-            const isOverMonthly = summary.remainingBudget < 0;
 
             return (
               <button
                 key={home.id}
                 type="button"
                 onClick={() => onSelectHome(home.name)}
-                className={`w-full text-left p-5 rounded-[26px] border transition-all duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary ${
+                className={`w-full text-left p-4 rounded-[24px] border transition-all duration-150 active:scale-[0.98] cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary ${
                   isSelected
                     ? 'bg-m3-primary-container border-m3-primary text-m3-on-primary-container shadow-sm'
                     : 'bg-m3-surface border-m3-outline-variant/60 text-m3-on-surface hover:bg-m3-surface-low'
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div
                       className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
@@ -80,7 +78,7 @@ export function StepHousehold({
                             : 'text-m3-on-surface-variant'
                         }`}
                       >
-                        Monthly budget: {formatINR(summary.monthlyBudget)}
+                        {summary.totalCount} {summary.totalCount === 1 ? 'entry' : 'entries'} tracked
                       </div>
                     </div>
                   </div>
@@ -95,46 +93,26 @@ export function StepHousehold({
                   )}
                 </div>
 
-                {/* Budget utilization track */}
-                <div className="mt-4">
-                  <div className="w-full h-2 rounded-full bg-black/8 dark:bg-white/15 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        isOverMonthly ? 'bg-m3-error' : 'bg-m3-primary'
-                      }`}
-                      style={{ width: `${Math.min(100, summary.percentUsed)}%` }}
-                    />
-                  </div>
+                <div className="mt-3 pt-2.5 border-t border-black/8 dark:border-white/10 flex items-center justify-between gap-2 text-xs tabular-nums">
+                  <span
+                    className={
+                      isSelected
+                        ? 'font-bold text-m3-on-primary-container'
+                        : 'font-semibold text-m3-primary'
+                    }
+                  >
+                    Today: {formatINR(summary.todaysSpend)}
+                  </span>
 
-                  <div className="mt-2 flex items-center justify-between gap-2 text-xs tabular-nums">
-                    <span
-                      className={
-                        isOverDaily
-                          ? 'font-bold text-m3-error'
-                          : isSelected
-                            ? 'font-bold text-m3-on-primary-container'
-                            : 'font-semibold text-m3-primary'
-                      }
-                    >
-                      {isOverDaily
-                        ? `${formatINR(Math.abs(summary.dailyAllowance))} over today`
-                        : `${formatINR(summary.dailyAllowance)} left today`}
-                    </span>
-
-                    <span
-                      className={
-                        isOverMonthly
-                          ? 'font-semibold text-m3-error'
-                          : isSelected
-                            ? 'text-m3-on-primary-container/80'
-                            : 'text-m3-on-surface-variant'
-                      }
-                    >
-                      {isOverMonthly
-                        ? `${formatINR(Math.abs(summary.remainingBudget))} over cycle`
-                        : `${formatINR(summary.remainingBudget)} left in cycle`}
-                    </span>
-                  </div>
+                  <span
+                    className={
+                      isSelected
+                        ? 'text-m3-on-primary-container/85 font-medium'
+                        : 'text-m3-on-surface-variant font-medium'
+                    }
+                  >
+                    This month: {formatINR(summary.thisMonthSpend)}
+                  </span>
                 </div>
               </button>
             );

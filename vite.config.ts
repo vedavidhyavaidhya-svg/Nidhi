@@ -12,19 +12,21 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'sw-notifications.js',
         ],
         manifest: {
           id: '/',
           name: 'Nidhi — Personal Expense Manager',
           short_name: 'Nidhi',
           description:
-            'Minimalist, mobile-first Indian Rupee (INR) personal and multi-household expense manager with dynamic daily allowance, recurring bills, and live cloud sync.',
+            'Minimalist, mobile-first Indian Rupee (INR) personal and multi-household expense tracker with all-dates & timestamp logs, external notifications, recurring bills, and live cloud sync.',
           lang: 'en',
           dir: 'ltr',
           categories: ['finance', 'productivity'],
@@ -65,6 +67,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-notifications.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/__/, /^\/\.well-known\//, /^\/privacy\.html$/],
@@ -101,7 +104,7 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

@@ -4,6 +4,8 @@ import {
   Download,
   HardDriveDownload,
   HardDriveUpload,
+  KeyRound,
+  Lock,
   LogOut,
   Moon,
   Plus,
@@ -23,15 +25,24 @@ import {
   type RecurringExpenseRule,
   type ThemeMode,
 } from '../types/expense';
-import type { CloudInvite, CloudMember } from '../utils/cloudSync';
 import {
-  getDaysRemaining,
-  getDefaultCycleEndDate,
-  getDefaultCycleStartDate,
-  getLocalDateString,
-} from '../utils/finance';
+  setAppLockAutoTimeout,
+  setAppLockEnabled,
+  type AppLockConfig,
+} from '../utils/appLock';
+import type { CloudInvite, CloudMember } from '../utils/cloudSync';
 import type { LinkedSpreadsheetInfo } from '../utils/googleSheets';
 import { triggerHaptic } from '../utils/haptics';
+import {
+  getExternalNotificationsEnabled,
+  getSystemNotificationPermission,
+  isEmbeddedIframe,
+  isIOSBrowserNotStandalone,
+  requestSystemNotificationPermission,
+  sendSystemNotification,
+  setExternalNotificationsEnabled,
+  type SystemNotificationPermission,
+} from '../utils/notifications';
 import { createHomeId, type CustomSubCategoryMap } from '../utils/storage';
 import { GoogleSheetsBackupSection } from './GoogleSheetsBackupSection';
 import { HouseholdMembersSection } from './HouseholdMembersSection';
@@ -50,6 +61,12 @@ interface SettingsSheetProps {
   isSigningInGoogle: boolean;
   members: CloudMember[];
   invites: CloudInvite[];
+  appLockConfig: AppLockConfig | null;
+  onAppLockConfigChanged: (config: AppLockConfig | null) => void;
+  onStartPinSetup: () => void;
+  onStartPinChange: () => void;
+  onRequestDisableAppLock: () => void;
+  onLockNow: () => void;
   onClose: () => void;
   onPreviewTheme: (theme: ThemeMode) => void;
   onSaveSettings: (next: AppSettings, renamedHomes: Array<{ from: string; to: string }>) => void;
@@ -72,10 +89,14 @@ interface EditableHomeRow {
   id: string;
   originalName: string;
   name: string;
-  budgetStr: string;
+  monthlyBudget: number;
 }
 
-const ALERT_PRESETS = [70, 80, 90, 100];
+const AUTO_LOCK_OPTIONS: Array<{ label: string; seconds: number }> = [
+  { label: 'Immediate', seconds: 0 },
+  { label: '30s', seconds: 30 },
+  { label: '2m', seconds: 120 },
+];
 
 export function SettingsSheet({
   isOpen,
@@ -89,6 +110,12 @@ export function SettingsSheet({
   isSigningInGoogle,
   members,
   invites,
+  appLockConfig,
+  onAppLockConfigChanged,
+  onStartPinSetup,
+  onStartPinChange,
+  onRequestDisableAppLock,
+  onLockNow,
   onClose,
   onPreviewTheme,
   onSaveSettings,
@@ -113,20 +140,19 @@ export function SettingsSheet({
       id: h.id,
       originalName: h.name,
       name: h.name,
-      budgetStr: String(h.monthlyBudget),
+      monthlyBudget: h.monthlyBudget,
     }))
-  );
-  const [cycleStartDate, setCycleStartDate] = useState(
-    settings.cycleStartDate || getDefaultCycleStartDate()
-  );
-  const [cycleEndDate, setCycleEndDate] = useState(
-    settings.cycleEndDate || getDefaultCycleEndDate()
   );
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
   const [theme, setTheme] = useState<ThemeMode>(settings.theme);
-  const [budgetAlertThreshold, setBudgetAlertThreshold] = useState<number>(
-    settings.budgetAlertThreshold
+  const [notifPermission, setNotifPermission] = useState<SystemNotificationPermission>(() =>
+    getSystemNotificationPermission()
   );
+  const [extNotifEnabled, setExtNotifEnabled] = useState<boolean>(() =>
+    getExternalNotificationsEnabled()
+  );
+  const [isRequestingNotif, setIsRequestingNotif] = useState(false);
+  const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
   const [recurringRules, setRecurringRules] = useState<RecurringExpenseRule[]>(() =>
     (settings.recurringExpenses || []).map((r) => ({ ...r }))
   );
@@ -142,8 +168,6 @@ export function SettingsSheet({
 
   if (!isOpen) return null;
 
-  const daysRemaining = getDaysRemaining(cycleEndDate || getLocalDateString());
-
   const handleCloseCancel = () => {
     if (theme !== settings.theme) {
       onPreviewTheme(settings.theme);
@@ -158,6 +182,52 @@ export function SettingsSheet({
     onPreviewTheme(nextTheme);
   };
 
+  const handleEnableNotifications = async () => {
+    if (notifPermission !== 'default' || isRequestingNotif) return;
+    triggerHaptic('selection');
+    setIsRequestingNotif(true);
+    setTestAlertStatus(null);
+    try {
+      const nextPerm = await requestSystemNotificationPermission();
+      setNotifPermission(nextPerm);
+      if (nextPerm === 'granted') {
+        setExtNotifEnabled(true);
+        setExternalNotificationsEnabled(true);
+        triggerHaptic('saveSuccess');
+        await sendSystemNotification(
+          'Nidhi · External Notifications Enabled',
+          'You will now receive device alerts whenever Admin or Contributor adds an expense.',
+          { tag: 'nidhi-notif-enabled', force: true }
+        );
+        setTestAlertStatus('Enabled! Check your device notification bar.');
+      }
+    } finally {
+      setIsRequestingNotif(false);
+    }
+  };
+
+  const handleToggleExtNotif = () => {
+    triggerHaptic('selection');
+    const next = !extNotifEnabled;
+    setExtNotifEnabled(next);
+    setExternalNotificationsEnabled(next);
+    setTestAlertStatus(null);
+  };
+
+  const handleSendTestNotification = async () => {
+    triggerHaptic('selection');
+    const sent = await sendSystemNotification(
+      'Nidhi · Test Expense Alert',
+      'External device notifications are active on this device.',
+      { tag: `nidhi-test-${Date.now()}`, force: true }
+    );
+    setTestAlertStatus(
+      sent
+        ? 'Test notification sent to your device.'
+        : 'Could not dispatch alert. Check browser/OS notification settings.'
+    );
+  };
+
   const handleAddHomeRow = () => {
     triggerHaptic('selection');
     setFormError(null);
@@ -167,7 +237,7 @@ export function SettingsSheet({
         id: createHomeId(`home-${prev.length + 1}`),
         originalName: '',
         name: '',
-        budgetStr: '10000',
+        monthlyBudget: 0,
       },
     ]);
   };
@@ -182,10 +252,10 @@ export function SettingsSheet({
     setHomeRows((prev) => prev.filter((row) => row.id !== id));
   };
 
-  const handleUpdateRow = (id: string, field: 'name' | 'budgetStr', value: string) => {
+  const handleUpdateHomeName = (id: string, value: string) => {
     setFormError(null);
     setHomeRows((prev) =>
-      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+      prev.map((row) => (row.id === id ? { ...row, name: value } : row))
     );
   };
 
@@ -203,12 +273,6 @@ export function SettingsSheet({
         []
       );
       onClose();
-      return;
-    }
-
-    if (cycleStartDate && cycleEndDate && cycleStartDate > cycleEndDate) {
-      triggerHaptic('error');
-      setFormError('Cycle start date cannot be after cycle end date.');
       return;
     }
 
@@ -238,7 +302,7 @@ export function SettingsSheet({
       cleanedHomes.push({
         id: row.id,
         name: trimmedName,
-        monthlyBudget: Math.max(0, Number(row.budgetStr) || 0),
+        monthlyBudget: row.monthlyBudget,
       });
     }
 
@@ -266,11 +330,8 @@ export function SettingsSheet({
       {
         ...settings,
         homes: cleanedHomes,
-        cycleStartDate: cycleStartDate || getDefaultCycleStartDate(),
-        cycleEndDate: cycleEndDate || getDefaultCycleEndDate(),
         hapticsEnabled,
         theme,
-        budgetAlertThreshold: Math.min(100, Math.max(50, Math.round(budgetAlertThreshold))),
         recurringExpenses: reconciledRecurring,
       },
       renamedHomes
@@ -317,7 +378,7 @@ export function SettingsSheet({
               <p className="text-[11px] text-m3-on-surface-variant">
                 {isAdmin
                   ? 'Account, members, homes, recurring bills & backups'
-                  : 'Account, theme, haptics & personal exports'}
+                  : 'Account, theme, notifications & personal exports'}
               </p>
             </div>
             <button
@@ -464,6 +525,205 @@ export function SettingsSheet({
             </button>
           </div>
 
+          {/* External Device Notifications (Per-User — Admin & Contributor) */}
+          <div className="p-3.5 rounded-2xl bg-m3-surface border border-m3-outline-variant/60 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-m3-primary-container text-m3-on-primary-container flex items-center justify-center shrink-0">
+                  <BellRing className="w-4 h-4" strokeWidth={2.2} />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-bold text-m3-on-surface">
+                    External notifications
+                  </div>
+                  <div className="text-xs text-m3-on-surface-variant">
+                    {notifPermission === 'granted'
+                      ? extNotifEnabled
+                        ? 'Active · Device alerts on for Admin & Contributor entries'
+                        : 'Muted on this device'
+                      : notifPermission === 'denied'
+                        ? 'Blocked in browser site settings'
+                        : isIOSBrowserNotStandalone()
+                          ? 'Add Nidhi to Home Screen to enable iPhone alerts'
+                          : notifPermission === 'unsupported'
+                            ? 'Not supported in this browser'
+                            : 'Receive device alerts when Admin or Contributor adds an expense'}
+                  </div>
+                </div>
+              </div>
+
+              {notifPermission === 'granted' ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={extNotifEnabled}
+                  aria-label="Toggle external notifications on this device"
+                  onClick={handleToggleExtNotif}
+                  className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 flex items-center cursor-pointer ${
+                    extNotifEnabled
+                      ? 'bg-m3-primary justify-end'
+                      : 'bg-m3-surface-highest justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white dark:bg-m3-on-primary shadow-sm block" />
+                </button>
+              ) : notifPermission === 'default' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleEnableNotifications()}
+                  disabled={isRequestingNotif}
+                  className="h-9 px-3.5 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  {isRequestingNotif ? '...' : 'Enable'}
+                </button>
+              ) : (
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 bg-m3-surface-container text-m3-on-surface-variant">
+                  {notifPermission === 'denied' ? 'Blocked' : 'Unavailable'}
+                </span>
+              )}
+            </div>
+
+            {notifPermission === 'granted' && extNotifEnabled && (
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-m3-outline-variant/35">
+                <span className="text-[11px] text-m3-on-surface-variant">
+                  Tap alerts in your notification bar to open Ledger
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSendTestNotification()}
+                  className="text-[11px] font-display font-bold text-m3-primary hover:underline shrink-0 cursor-pointer"
+                >
+                  Send test
+                </button>
+              </div>
+            )}
+
+            {isEmbeddedIframe() && notifPermission !== 'granted' && (
+              <p className="text-[11px] text-m3-on-surface-variant pt-1 border-t border-m3-outline-variant/35">
+                Open Nidhi in its standalone link or installed app for full OS notification permissions.
+              </p>
+            )}
+
+            {testAlertStatus && (
+              <p className="text-[11px] font-semibold text-m3-primary">{testAlertStatus}</p>
+            )}
+          </div>
+
+          {/* App Lock (4-Digit PIN) — Per-User Device Protection */}
+          <div className="p-3.5 rounded-2xl bg-m3-surface border border-m3-outline-variant/60 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-m3-primary-container text-m3-on-primary-container flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" strokeWidth={2.2} />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-bold text-m3-on-surface">
+                    App lock (4-digit PIN)
+                  </div>
+                  <div className="text-xs text-m3-on-surface-variant">
+                    {appLockConfig?.enabled
+                      ? `Active · Auto-locks ${
+                          appLockConfig.autoLockSeconds === 0
+                            ? 'immediately'
+                            : appLockConfig.autoLockSeconds === 120
+                              ? 'after 2 min'
+                              : `after ${appLockConfig.autoLockSeconds}s`
+                        }`
+                      : appLockConfig
+                        ? 'Paused on this device · PIN saved'
+                        : 'Set a 4-digit PIN to protect Nidhi on this device'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(appLockConfig?.enabled)}
+                aria-label="Toggle 4-digit PIN app lock"
+                onClick={() => {
+                  if (appLockConfig?.enabled) {
+                    triggerHaptic('selection');
+                    onRequestDisableAppLock();
+                  } else if (appLockConfig) {
+                    const next = setAppLockEnabled(googleUser.uid, true);
+                    onAppLockConfigChanged(next);
+                    triggerHaptic('saveSuccess');
+                  } else {
+                    triggerHaptic('selection');
+                    onStartPinSetup();
+                  }
+                }}
+                className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 flex items-center cursor-pointer ${
+                  appLockConfig?.enabled
+                    ? 'bg-m3-primary justify-end'
+                    : 'bg-m3-surface-highest justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white dark:bg-m3-on-primary shadow-sm block" />
+              </button>
+            </div>
+
+            {appLockConfig?.enabled && (
+              <div className="pt-2.5 border-t border-m3-outline-variant/35 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-m3-on-surface-variant">
+                    Auto-lock in background
+                  </span>
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-m3-surface-container">
+                    {AUTO_LOCK_OPTIONS.map((opt) => {
+                      const active = appLockConfig.autoLockSeconds === opt.seconds;
+                      return (
+                        <button
+                          key={opt.seconds}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('selection');
+                            const next = setAppLockAutoTimeout(googleUser.uid, opt.seconds);
+                            onAppLockConfigChanged(next);
+                          }}
+                          className={`h-7 px-2.5 rounded-full text-[11px] font-display font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-m3-primary text-m3-on-primary shadow-sm'
+                              : 'text-m3-on-surface-variant hover:text-m3-on-surface'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      onStartPinChange();
+                    }}
+                    className="h-9 px-3 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-m3-on-surface text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Change PIN</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      onLockNow();
+                    }}
+                    className="h-9 px-3 rounded-full bg-m3-primary-container/80 hover:bg-m3-primary-container text-m3-on-primary-container text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Lock now</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Admin-only Shared Household Controls */}
           {isAdmin ? (
             <>
@@ -477,11 +737,11 @@ export function SettingsSheet({
                 onRemoveMember={onRemoveMember}
               />
 
-              {/* Homes & Monthly Budgets Manager */}
+              {/* Households / Homes Manager */}
               <div className="pt-3 border-t border-m3-outline-variant/45 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="font-display text-xs font-bold text-m3-on-surface-variant">
-                    Homes &amp; monthly budgets (₹)
+                    Households / Homes
                   </span>
                   <button
                     type="button"
@@ -501,20 +761,9 @@ export function SettingsSheet({
                         aria-label={`Home ${idx + 1} name`}
                         maxLength={32}
                         value={row.name}
-                        onChange={(e) => handleUpdateRow(row.id, 'name', e.target.value)}
+                        onChange={(e) => handleUpdateHomeName(row.id, e.target.value)}
                         placeholder="Home name"
                         className="flex-1 min-w-0 h-11 px-3 rounded-xl bg-m3-surface border border-m3-outline-variant/70 text-sm font-semibold text-m3-on-surface placeholder:text-m3-outline focus:outline-none focus:border-m3-primary"
-                      />
-                      <input
-                        type="number"
-                        aria-label={`${row.name || `Home ${idx + 1}`} monthly budget`}
-                        inputMode="numeric"
-                        min={0}
-                        step={500}
-                        value={row.budgetStr}
-                        onChange={(e) => handleUpdateRow(row.id, 'budgetStr', e.target.value)}
-                        placeholder="₹"
-                        className="w-[104px] shrink-0 h-11 px-3 rounded-xl bg-m3-surface border border-m3-outline-variant/70 font-display font-bold tabular-nums text-sm text-m3-on-surface focus:outline-none focus:border-m3-primary"
                       />
                       {homeRows.length > 1 && (
                         <button
@@ -540,131 +789,6 @@ export function SettingsSheet({
                 onChangeRules={setRecurringRules}
               />
 
-              {/* Budget Alert Limit Setting */}
-              <div className="pt-3 border-t border-m3-outline-variant/45 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="budget-alert-slider"
-                    className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-m3-on-surface-variant"
-                  >
-                    <BellRing className="w-3.5 h-3.5 text-m3-primary" />
-                    <span>Budget alert limit</span>
-                  </label>
-                  <span className="font-display text-sm font-extrabold text-m3-primary tabular-nums">
-                    {budgetAlertThreshold}%
-                  </span>
-                </div>
-
-                <input
-                  id="budget-alert-slider"
-                  type="range"
-                  min={50}
-                  max={100}
-                  step={5}
-                  value={budgetAlertThreshold}
-                  onChange={(e) => {
-                    setBudgetAlertThreshold(Number(e.target.value));
-                  }}
-                  className="w-full accent-m3-primary cursor-pointer"
-                />
-
-                <div className="flex items-center gap-2">
-                  {ALERT_PRESETS.map((pct) => {
-                    const active = budgetAlertThreshold === pct;
-                    return (
-                      <button
-                        key={pct}
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic('selection');
-                          setBudgetAlertThreshold(pct);
-                        }}
-                        className={`flex-1 min-h-[34px] rounded-full text-xs font-semibold tabular-nums transition-all cursor-pointer ${
-                          active
-                            ? 'bg-m3-primary text-m3-on-primary'
-                            : 'bg-m3-surface border border-m3-outline-variant/65 text-m3-on-surface-variant hover:text-m3-on-surface'
-                        }`}
-                      >
-                        {pct}%
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <p className="text-[11px] text-m3-on-surface-variant">
-                  Shows a header warning and alerts on entry save once spending hits {budgetAlertThreshold}% of daily or cycle budget.
-                </p>
-              </div>
-
-              {/* Budget Cycle Date Range */}
-              <div className="pt-3 border-t border-m3-outline-variant/45 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-display text-xs font-bold text-m3-on-surface-variant">
-                    Budget cycle dates
-                  </span>
-                  <span className="text-xs font-semibold text-m3-primary tabular-nums">
-                    {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} remaining
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label
-                      htmlFor="cycle-start-date"
-                      className="block text-[11px] font-medium text-m3-on-surface-variant mb-1"
-                    >
-                      From (Day 1)
-                    </label>
-                    <input
-                      id="cycle-start-date"
-                      type="date"
-                      value={cycleStartDate}
-                      onChange={(e) => {
-                        setCycleStartDate(e.target.value);
-                        setFormError(null);
-                      }}
-                      className="w-full h-11 px-3 rounded-xl bg-m3-surface border border-m3-outline-variant/70 text-xs font-semibold text-m3-on-surface tabular-nums focus:outline-none focus:border-m3-primary"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="cycle-end-date"
-                      className="block text-[11px] font-medium text-m3-on-surface-variant mb-1"
-                    >
-                      To (Cycle end)
-                    </label>
-                    <input
-                      id="cycle-end-date"
-                      type="date"
-                      value={cycleEndDate}
-                      onChange={(e) => {
-                        setCycleEndDate(e.target.value);
-                        setFormError(null);
-                      }}
-                      className="w-full h-11 px-3 rounded-xl bg-m3-surface border border-m3-outline-variant/70 text-xs font-semibold text-m3-on-surface tabular-nums focus:outline-none focus:border-m3-primary"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[11px] text-m3-on-surface-variant">
-                    Budget &amp; daily allowance recalculate across this entire date range.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('selection');
-                      setCycleStartDate(getDefaultCycleStartDate());
-                      setCycleEndDate(getDefaultCycleEndDate());
-                    }}
-                    className="text-[11px] font-semibold text-m3-primary hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Reset to month
-                  </button>
-                </div>
-              </div>
-
               {formError && <p className="text-xs font-semibold text-m3-error">{formError}</p>}
 
               {/* Google Sheets Cloud Backup Link (Admin) */}
@@ -688,7 +812,7 @@ export function SettingsSheet({
             </>
           ) : (
             <div className="p-3.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/55 text-xs text-m3-on-surface-variant leading-relaxed">
-              Shared household budgets, recurring bills, alert limits, and Google Sheets backups are managed by your household Admin. You can log and edit expenses, add custom categories, and request entry deletions.
+              Shared households, recurring bills, and Google Sheets backups are managed by your household Admin. You can log and edit expenses, add custom categories, receive expense notifications, and request entry deletions.
             </div>
           )}
 

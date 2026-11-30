@@ -741,24 +741,41 @@ export function subscribeToLedgerWorkspace(
   );
 }
 
+export interface ExpenseSubscriptionMeta {
+  authorUidMap: Map<string, string>;
+  newlyAdded: Array<{ record: ExpenseRecord; authorUid: string }>;
+  isInitial: boolean;
+}
+
 export function subscribeToExpenses(
   uid: string,
   isBootstrapAdmin: boolean,
-  onData: (expenses: ExpenseRecord[], docMemberMap: Map<string, string[]>) => void,
+  onData: (
+    expenses: ExpenseRecord[],
+    docMemberMap: Map<string, string[]>,
+    meta: ExpenseSubscriptionMeta
+  ) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `ledgers/${PRIMARY_LEDGER_ID}/expenses`;
   const colRef = collection(db, 'ledgers', PRIMARY_LEDGER_ID, 'expenses');
   const q = isBootstrapAdmin ? colRef : query(colRef, where('memberUids', 'array-contains', uid));
+  let isInitial = true;
 
   return onSnapshot(
     q,
     (snap) => {
       const docMemberMap = new Map<string, string[]>();
+      const authorUidMap = new Map<string, string>();
+      const recordById = new Map<string, ExpenseRecord>();
+
       const list: ExpenseRecord[] = snap.docs
         .map((d) => {
           const data = d.data();
           docMemberMap.set(d.id, Array.isArray(data.memberUids) ? data.memberUids : []);
+          const authorUid = typeof data.authorUid === 'string' ? data.authorUid : '';
+          authorUidMap.set(d.id, authorUid);
+
           const record: ExpenseRecord = {
             id: d.id,
             amount: Number(data.amount) || 0,
@@ -768,6 +785,7 @@ export function subscribeToExpenses(
             paymentMode: sanitizePaymentMode(data.paymentMode),
             date: sanitizeDate(data.date),
             logger: typeof data.logger === 'string' ? data.logger : 'User',
+            ...(authorUid ? { authorUid } : {}),
             note: typeof data.note === 'string' ? data.note : '',
             createdAt:
               typeof data.createdAtClient === 'string' && data.createdAtClient
@@ -777,11 +795,34 @@ export function subscribeToExpenses(
               ? { recurringRuleId: data.recurringRuleId.trim() }
               : {}),
           };
+          recordById.set(d.id, record);
           return record;
         })
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-      onData(list, docMemberMap);
+      const newlyAdded: Array<{ record: ExpenseRecord; authorUid: string }> = [];
+      if (!isInitial) {
+        for (const change of snap.docChanges()) {
+          if (change.type === 'added') {
+            const rec = recordById.get(change.doc.id);
+            if (rec) {
+              newlyAdded.push({
+                record: rec,
+                authorUid: authorUidMap.get(change.doc.id) || '',
+              });
+            }
+          }
+        }
+      }
+
+      const currentIsInitial = isInitial;
+      isInitial = false;
+
+      onData(list, docMemberMap, {
+        authorUidMap,
+        newlyAdded,
+        isInitial: currentIsInitial,
+      });
     },
     (error) => {
       try {
@@ -962,6 +1003,36 @@ export function subscribeToAdminMembersAndInvites(
     unsubMembers();
     unsubInvites();
   };
+}
+
+export async function loadLedgerMembersByUids(uids: string[]): Promise<CloudMember[]> {
+  const uniqueUids = Array.from(
+    new Set(uids.filter((u) => typeof u === 'string' && u.trim().length > 0))
+  ).slice(0, 10);
+
+  if (uniqueUids.length === 0) return [];
+
+  const results = await Promise.all(
+    uniqueUids.map(async (uid): Promise<CloudMember | null> => {
+      try {
+        const snap = await getDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'members', uid));
+        if (!snap.exists()) return null;
+        const data = snap.data();
+        return {
+          uid: snap.id,
+          ledgerId: PRIMARY_LEDGER_ID,
+          displayName: typeof data.displayName === 'string' ? data.displayName : 'Member',
+          role: data.role === 'admin' ? 'admin' : 'contributor',
+          inviteId: typeof data.inviteId === 'string' ? data.inviteId : '',
+          joinedAt: timestampToIso(data.joinedAt),
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  return results.filter((m): m is CloudMember => m !== null);
 }
 
 // ---------------------------------------------------------------------------

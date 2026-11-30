@@ -1,11 +1,11 @@
 import { ArrowRight, Delete, RotateCcw } from 'lucide-react';
-import { formatINR, formatRawINRDisplay, type HomeAllowanceSummary } from '../utils/finance';
+import { formatINR, formatRawINRDisplay, type HomeSpendSummary } from '../utils/finance';
 
 interface StepAmountProps {
   rawAmount: string;
   numericAmount: number;
-  baseAllowance: HomeAllowanceSummary;
-  liveAllowance: HomeAllowanceSummary;
+  baseSpend: HomeSpendSummary;
+  liveSpend: HomeSpendSummary;
   onKeyPress: (key: string) => void;
   onBackspace: () => void;
   onClear: () => void;
@@ -40,8 +40,8 @@ const QUICK_AMOUNTS = [50, 100, 200, 500];
 export function StepAmount({
   rawAmount,
   numericAmount,
-  baseAllowance,
-  liveAllowance,
+  baseSpend,
+  liveSpend,
   onKeyPress,
   onBackspace,
   onClear,
@@ -82,20 +82,12 @@ export function StepAmount({
           </span>
         </div>
 
-        {/* Dynamic contextual line: quick-clear or live allowance preview */}
+        {/* Neutral contextual line: live today's spend preview + clear */}
         <div className="mt-2.5 min-h-[28px] flex items-center justify-center gap-3">
           {canProceed ? (
             <>
-              <span
-                className={`text-xs font-medium tabular-nums ${
-                  liveAllowance.dailyAllowance < 0
-                    ? 'text-m3-error'
-                    : 'text-m3-on-surface-variant'
-                }`}
-              >
-                {liveAllowance.dailyAllowance < 0
-                  ? `Exceeds today's allowance by ${formatINR(Math.abs(liveAllowance.dailyAllowance))}`
-                  : `Today's budget: ${formatINR(baseAllowance.dailyAllowance)} → ${formatINR(liveAllowance.dailyAllowance)}`}
+              <span className="text-xs font-medium text-m3-on-surface-variant tabular-nums">
+                {baseSpend.home} today: {formatINR(baseSpend.todaysSpend)} → {formatINR(liveSpend.todaysSpend)}
               </span>
               <button
                 type="button"

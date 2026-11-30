@@ -12,7 +12,7 @@ import {
   formatDateDDMMYYYY,
   formatEntryDateTime12Hour,
   formatINR,
-  type HomeAllowanceSummary,
+  type HomeSpendSummary,
 } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -22,8 +22,8 @@ interface StepReviewProps {
   draft: WizardDraft;
   activeLogger: LoggerName;
   numericAmount: number;
-  baseAllowance: HomeAllowanceSummary;
-  liveAllowance: HomeAllowanceSummary;
+  baseSpend: HomeSpendSummary;
+  liveSpend: HomeSpendSummary;
   savedRecord: ExpenseRecord | null;
   onChangeNote: (note: string) => void;
   onEditStep: (step: WizardStep) => void;
@@ -37,8 +37,8 @@ export function StepReview({
   draft,
   activeLogger,
   numericAmount,
-  baseAllowance,
-  liveAllowance,
+  baseSpend,
+  liveSpend,
   savedRecord,
   onChangeNote,
   onEditStep,
@@ -75,23 +75,19 @@ export function StepReview({
             </p>
           )}
 
-          {/* Updated Allowance Card */}
-          <div className="w-full mt-6 p-4 rounded-[24px] bg-m3-surface border border-m3-outline-variant/50 text-left">
-            <div className="flex items-center justify-between text-xs text-m3-on-surface-variant mb-1">
-              <span>{savedRecord.home} daily safe-to-spend</span>
-              <span>{baseAllowance.daysRemaining}d left in cycle</span>
+          {/* Clean Household Spend Snapshot */}
+          <div className="w-full mt-6 p-4 rounded-[24px] bg-m3-surface border border-m3-outline-variant/50 text-left space-y-2">
+            <div className="flex items-center justify-between text-xs text-m3-on-surface-variant">
+              <span>{savedRecord.home} today</span>
+              <span className="font-display text-sm font-extrabold text-m3-primary tabular-nums">
+                {formatINR(baseSpend.todaysSpend)}
+              </span>
             </div>
-            <div
-              className={`font-display text-xl font-extrabold tabular-nums ${
-                baseAllowance.dailyAllowance < 0 ? 'text-m3-error' : 'text-m3-primary'
-              }`}
-            >
-              {baseAllowance.dailyAllowance < 0
-                ? `${formatINR(Math.abs(baseAllowance.dailyAllowance))} over today`
-                : `${formatINR(baseAllowance.dailyAllowance)} left today`}
-            </div>
-            <div className="text-xs text-m3-on-surface-variant mt-1 tabular-nums">
-              Cycle remaining: {formatINR(baseAllowance.remainingBudget)} of {formatINR(baseAllowance.monthlyBudget)}
+            <div className="flex items-center justify-between text-xs text-m3-on-surface-variant pt-2 border-t border-m3-outline-variant/35">
+              <span>{savedRecord.home} this month</span>
+              <span className="font-display text-sm font-bold text-m3-on-surface tabular-nums">
+                {formatINR(baseSpend.thisMonthSpend)}
+              </span>
             </div>
           </div>
         </div>
@@ -119,15 +115,12 @@ export function StepReview({
     );
   }
 
-  // Review & Confirm View (Step 6)
-  const isOver = liveAllowance.dailyAllowance < 0;
-
   return (
     <div className="flex-1 min-h-0 flex flex-col justify-between px-4 pt-3 pb-4">
       <div className="flex-1 min-h-0 overflow-y-auto pb-4 space-y-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-m3-on-surface mb-1">
-            Review & save
+            Review &amp; save
           </h1>
           <p className="text-sm text-m3-on-surface-variant">
             Check details or add an optional note before saving to the ledger.
@@ -182,7 +175,7 @@ export function StepReview({
               onClick={() => onEditStep(5)}
               className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-80"
             >
-              <span className="text-xs text-m3-on-surface-variant">Payment & Date</span>
+              <span className="text-xs text-m3-on-surface-variant">Payment &amp; Date</span>
               <span className="text-sm font-semibold text-m3-on-surface tabular-nums">
                 {draft.paymentMode} · {formatDateDDMMYYYY(draft.date)}
               </span>
@@ -196,20 +189,11 @@ export function StepReview({
             </div>
           </div>
 
-          {/* Live Daily Allowance Impact Strip */}
-          <div
-            className={`px-5 py-3 text-xs font-semibold flex items-center justify-between gap-2 tabular-nums ${
-              isOver
-                ? 'bg-m3-error-container text-m3-on-error-container'
-                : 'bg-m3-primary-container/65 text-m3-on-primary-container'
-            }`}
-          >
-            <span>{draft.home} daily allowance</span>
+          {/* Neutral Today's Spend Summary Strip */}
+          <div className="px-5 py-3 text-xs font-semibold flex items-center justify-between gap-2 tabular-nums bg-m3-primary-container/65 text-m3-on-primary-container">
+            <span>{draft.home} spent today</span>
             <span>
-              {formatINR(baseAllowance.dailyAllowance)} →{' '}
-              {isOver
-                ? `${formatINR(Math.abs(liveAllowance.dailyAllowance))} over`
-                : `${formatINR(liveAllowance.dailyAllowance)} left`}
+              {formatINR(baseSpend.todaysSpend)} → {formatINR(liveSpend.todaysSpend)}
             </span>
           </div>
         </div>

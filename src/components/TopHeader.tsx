@@ -1,6 +1,6 @@
-import { AlertTriangle, ArrowLeftRight, Bell, BellRing, Settings } from 'lucide-react';
+import { ArrowLeftRight, Bell, Settings } from 'lucide-react';
 import type { Household, UserRole, WizardStep } from '../types/expense';
-import { formatINR, type HomeAllowanceSummary } from '../utils/finance';
+import { formatINR, type HomeSpendSummary } from '../utils/finance';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopHeaderProps {
@@ -8,8 +8,7 @@ interface TopHeaderProps {
   activeHome: Household;
   activeRole: UserRole;
   pendingDeleteCount: number;
-  allowance: HomeAllowanceSummary;
-  budgetAlertThreshold: number;
+  spendSummary: HomeSpendSummary;
   onToggleHome: () => void;
   onOpenDeleteRequests: () => void;
   onOpenSettings: () => void;
@@ -21,41 +20,17 @@ export function TopHeader({
   activeHome,
   activeRole,
   pendingDeleteCount,
-  allowance,
-  budgetAlertThreshold,
+  spendSummary,
   onToggleHome,
   onOpenDeleteRequests,
   onOpenSettings,
   isComplete = false,
 }: TopHeaderProps) {
   const progressPercent = isComplete ? 100 : (step / 6) * 100;
-  const isDailyExceeded = allowance.dailyAllowance < 0;
-
-  const dailyUsagePercent =
-    allowance.startOfDayQuota > 0
-      ? Math.round((allowance.todaysSpend / allowance.startOfDayQuota) * 100)
-      : allowance.todaysSpend > 0
-        ? 100
-        : 0;
-  const cycleUsagePercent = Math.round(allowance.percentUsed);
-
-  const isDailyAlert = !isDailyExceeded && dailyUsagePercent >= budgetAlertThreshold;
-  const isCycleAlert = !isDailyExceeded && !isDailyAlert && cycleUsagePercent >= budgetAlertThreshold;
-  const isWarning = isDailyAlert || isCycleAlert;
-
-  const pillClasses = isDailyExceeded
-    ? 'bg-m3-error-container text-m3-on-error-container border-m3-error/35'
-    : isWarning
-      ? 'bg-m3-warning-container text-m3-warning border-m3-warning/35'
-      : 'bg-m3-primary-container text-m3-on-primary-container border-m3-primary/20';
-
-  const allowanceLabel = isDailyExceeded
-    ? `${formatINR(Math.abs(allowance.dailyAllowance))} over today`
-    : `${formatINR(allowance.dailyAllowance)} left today`;
 
   return (
     <header className="shrink-0 bg-m3-bg pt-3 pb-2.5 px-4 border-b border-m3-outline-variant/45">
-      {/* Row 1: Nidhi brand + Step indicator + Admin Bell + Settings gear */}
+      {/* Row 1: Nidhi brand + Step indicator + Install + Admin Bell + Settings gear */}
       <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="font-display text-sm font-extrabold tracking-tight text-m3-primary whitespace-nowrap shrink-0">
@@ -114,23 +89,21 @@ export function TopHeader({
         className="w-full h-1.5 rounded-full bg-m3-surface-highest overflow-hidden mb-3"
       >
         <div
-          className={`h-full rounded-full transition-all duration-300 ease-out ${
-            isDailyExceeded ? 'bg-m3-error' : 'bg-m3-primary'
-          }`}
+          className="h-full rounded-full bg-m3-primary transition-all duration-300 ease-out"
           style={{ width: `${progressPercent}%` }}
         />
       </div>
 
-      {/* Live Safe-to-Spend Daily Allowance Pill (tappable to switch homes live) */}
+      {/* Active Household & Today's Spend Switcher (pure tracking, zero limits) */}
       <div className="flex items-center justify-center">
         <button
           type="button"
           onClick={onToggleHome}
           title="Tap to switch household"
-          className={`w-full min-h-[44px] px-4 py-2 rounded-full border flex items-center justify-between gap-2 text-sm font-medium transition-all active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary ${pillClasses}`}
+          className="w-full min-h-[44px] px-4 py-2 rounded-full border bg-m3-primary-container text-m3-on-primary-container border-m3-primary/20 flex items-center justify-between gap-2 text-sm font-medium transition-all active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary"
         >
           <span className="truncate font-display font-semibold tabular-nums">
-            {activeHome}: {allowanceLabel}
+            {activeHome} · Today: {formatINR(spendSummary.todaysSpend)}
           </span>
           <span className="inline-flex items-center gap-1 text-xs opacity-85 whitespace-nowrap shrink-0">
             <ArrowLeftRight className="w-3.5 h-3.5" strokeWidth={2.2} />
@@ -138,33 +111,6 @@ export function TopHeader({
           </span>
         </button>
       </div>
-
-      {/* Visual Warning / Budget Alert Notification Banner */}
-      {isDailyExceeded && (
-        <div
-          role="alert"
-          className="mt-2 px-3.5 py-2 rounded-2xl bg-m3-error-container border border-m3-error/30 text-m3-on-error-container flex items-center gap-2 text-xs font-semibold leading-snug"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0 text-m3-error" strokeWidth={2.4} />
-          <span className="tabular-nums">
-            Daily limit exceeded: {activeHome} is {formatINR(Math.abs(allowance.dailyAllowance))} over today's {formatINR(allowance.startOfDayQuota)} allowance.
-          </span>
-        </div>
-      )}
-
-      {isWarning && (
-        <div
-          role="status"
-          className="mt-2 px-3.5 py-2 rounded-2xl bg-m3-warning-container border border-m3-warning/30 text-m3-warning flex items-center gap-2 text-xs font-semibold leading-snug"
-        >
-          <BellRing className="w-4 h-4 shrink-0" strokeWidth={2.3} />
-          <span className="tabular-nums">
-            {isDailyAlert
-              ? `Budget alert (${budgetAlertThreshold}% limit): ${activeHome} used ${dailyUsagePercent}% of today's safe-to-spend.`
-              : `Budget alert (${budgetAlertThreshold}% limit): ${activeHome} used ${cycleUsagePercent}% of monthly cycle budget.`}
-          </span>
-        </div>
-      )}
     </header>
   );
 }

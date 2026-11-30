@@ -222,6 +222,77 @@ export function computeHomeAllowance(
   };
 }
 
+export interface HomeSpendSummary {
+  home: Household;
+  todaysSpend: number;
+  thisMonthSpend: number;
+  allTimeSpend: number;
+  todayCount: number;
+  thisMonthCount: number;
+  totalCount: number;
+}
+
+/**
+ * Pure spend tracking summary for a household (Today, This Calendar Month, All-Time).
+ */
+export function computeHomeSpendSummary(
+  home: Household,
+  expenses: ExpenseRecord[],
+  draft?: { amount: number; home: Household; date: string }
+): HomeSpendSummary {
+  const todayStr = getLocalDateString();
+  const monthPrefix = todayStr.slice(0, 7); // YYYY-MM
+
+  let todaysSpend = 0;
+  let thisMonthSpend = 0;
+  let allTimeSpend = 0;
+  let todayCount = 0;
+  let thisMonthCount = 0;
+  let totalCount = 0;
+
+  for (const exp of expenses) {
+    if (exp.home !== home) continue;
+    allTimeSpend += exp.amount;
+    totalCount += 1;
+    if (exp.date.startsWith(monthPrefix)) {
+      thisMonthSpend += exp.amount;
+      thisMonthCount += 1;
+    }
+    if (exp.date === todayStr) {
+      todaysSpend += exp.amount;
+      todayCount += 1;
+    }
+  }
+
+  if (draft && draft.home === home && draft.amount > 0) {
+    allTimeSpend += draft.amount;
+    totalCount += 1;
+    if (draft.date.startsWith(monthPrefix)) {
+      thisMonthSpend += draft.amount;
+      thisMonthCount += 1;
+    }
+    if (draft.date === todayStr) {
+      todaysSpend += draft.amount;
+      todayCount += 1;
+    }
+  }
+
+  return {
+    home,
+    todaysSpend: Math.round(todaysSpend * 100) / 100,
+    thisMonthSpend: Math.round(thisMonthSpend * 100) / 100,
+    allTimeSpend: Math.round(allTimeSpend * 100) / 100,
+    todayCount,
+    thisMonthCount,
+    totalCount,
+  };
+}
+
+export function getCurrentMonthExpenses(expenses: ExpenseRecord[]): ExpenseRecord[] {
+  const monthPrefix = getLocalDateString().slice(0, 7);
+  return expenses.filter((e) => e.date.startsWith(monthPrefix));
+}
+
 export function formatFriendlyDate(dateStr: string): string {
   const todayStr = getLocalDateString();
   if (dateStr === todayStr) return 'Today';

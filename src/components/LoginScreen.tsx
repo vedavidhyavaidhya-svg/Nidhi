@@ -117,7 +117,7 @@ export function LoginScreen({
                       Live multi-device sync
                     </div>
                     <p className="text-xs text-m3-on-surface-variant mt-0.5 leading-snug">
-                      Entries, daily allowances, recurring bills, and logs stay synced across every signed-in phone.
+                      Every expense, date &amp; time, recurring bill, and instant notification stays synced across signed-in phones.
                     </p>
                   </div>
                 </div>

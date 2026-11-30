@@ -29,6 +29,7 @@ export interface ExpenseRecord {
   paymentMode: PaymentMode;
   date: string; // YYYY-MM-DD (local date)
   logger: LoggerName;
+  authorUid?: string;
   note: string;
   createdAt: string; // ISO timestamp
   recurringRuleId?: string;
@@ -222,5 +223,3 @@ export const PAYMENT_MODES: Array<{
   { id: 'Credit Card', label: 'Credit Card', hint: 'Card swipe or tap' },
   { id: 'Debit / Bank', label: 'Debit / Bank', hint: 'IMPS, NEFT or debit' },
 ];
-
-export const LOGGERS: LoggerName[] = ['Prabhu', 'Sivagamasundari'];
