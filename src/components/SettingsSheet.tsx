@@ -9,6 +9,7 @@ import {
   LogOut,
   Moon,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sun,
   Trash2,
@@ -43,6 +44,7 @@ import {
   setExternalNotificationsEnabled,
   type SystemNotificationPermission,
 } from '../utils/notifications';
+import { checkForAppUpdate } from '../utils/pwaUpdates';
 import { createHomeId, type CustomSubCategoryMap } from '../utils/storage';
 import { GoogleSheetsBackupSection } from './GoogleSheetsBackupSection';
 import { HouseholdMembersSection } from './HouseholdMembersSection';
@@ -158,6 +160,8 @@ export function SettingsSheet({
   );
   const [confirmClear, setConfirmClear] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -912,6 +916,35 @@ export function SettingsSheet({
             >
               {isAdmin ? 'Save settings' : 'Save preferences'}
             </button>
+
+            <div className="flex flex-col items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={async () => {
+                  triggerHaptic('selection');
+                  setIsCheckingUpdate(true);
+                  setUpdateCheckMessage(null);
+                  try {
+                    const status = await checkForAppUpdate();
+                    if (status === 'updating') {
+                      setUpdateCheckMessage('New version found — refreshing Nidhi...');
+                    } else {
+                      setUpdateCheckMessage('You are on the latest available version.');
+                    }
+                  } finally {
+                    setIsCheckingUpdate(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-display font-bold text-m3-primary hover:underline disabled:opacity-55 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                <span>{isCheckingUpdate ? 'Checking for updates...' : 'Check for app update'}</span>
+              </button>
+              {updateCheckMessage && (
+                <p className="text-[11px] text-m3-on-surface-variant">{updateCheckMessage}</p>
+              )}
+            </div>
 
             <div className="flex items-center justify-center gap-3 text-[11px] text-m3-on-surface-variant">
               <a
