@@ -888,26 +888,42 @@ export function subscribeToDeleteRequests(
   );
 }
 
+export interface ActivityLogSnapshotMeta {
+  actorUidMap: Map<string, string>;
+  newlyAdded: Array<{ entry: ActivityLogEntry; actorUid: string }>;
+  isInitial: boolean;
+}
+
 export function subscribeToActivityLogs(
   uid: string,
   isBootstrapAdmin: boolean,
-  onData: (logs: ActivityLogEntry[], docMemberMap: Map<string, string[]>) => void,
+  onData: (
+    logs: ActivityLogEntry[],
+    docMemberMap: Map<string, string[]>,
+    meta: ActivityLogSnapshotMeta
+  ) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `ledgers/${PRIMARY_LEDGER_ID}/activityLogs`;
   const colRef = collection(db, 'ledgers', PRIMARY_LEDGER_ID, 'activityLogs');
   const q = isBootstrapAdmin ? colRef : query(colRef, where('memberUids', 'array-contains', uid));
 
+  let isInitial = true;
+
   return onSnapshot(
     q,
     (snap) => {
       const docMemberMap = new Map<string, string[]>();
+      const actorUidMap = new Map<string, string>();
+      const entryById = new Map<string, ActivityLogEntry>();
+
       const list: ActivityLogEntry[] = snap.docs
         .map((d): ActivityLogEntry => {
           const data = d.data();
           docMemberMap.set(d.id, Array.isArray(data.memberUids) ? data.memberUids : []);
+          actorUidMap.set(d.id, typeof data.actorUid === 'string' ? data.actorUid : '');
           const role: UserRole = data.role === 'contributor' ? 'contributor' : 'admin';
-          return {
+          const entry: ActivityLogEntry = {
             id: d.id,
             timestamp:
               typeof data.timestampClient === 'string' && data.timestampClient
@@ -919,11 +935,35 @@ export function subscribeToActivityLogs(
             actor: typeof data.actor === 'string' ? data.actor : 'User',
             role,
           };
+          entryById.set(d.id, entry);
+          return entry;
         })
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
         .slice(0, 1500);
 
-      onData(list, docMemberMap);
+      const newlyAdded: Array<{ entry: ActivityLogEntry; actorUid: string }> = [];
+      if (!isInitial) {
+        for (const change of snap.docChanges()) {
+          if (change.type === 'added') {
+            const entry = entryById.get(change.doc.id);
+            if (entry) {
+              newlyAdded.push({
+                entry,
+                actorUid: actorUidMap.get(change.doc.id) || '',
+              });
+            }
+          }
+        }
+      }
+
+      const currentIsInitial = isInitial;
+      isInitial = false;
+
+      onData(list, docMemberMap, {
+        actorUidMap,
+        newlyAdded,
+        isInitial: currentIsInitial,
+      });
     },
     (error) => {
       try {
@@ -1270,6 +1310,29 @@ export async function cloudBatchRenameExpenseHomes(
       for (const item of chunk) {
         batch.update(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'expenses', sanitizeId(item.id, 'exp')), {
           home: sanitizeNonEmpty(item.nextHome, 40, 'Own Home'),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cloudBatchRenameExpenseCategories(
+  expensesToUpdate: Array<{ id: string; nextCategory: string; nextSubCategory: string }>
+): Promise<void> {
+  if (expensesToUpdate.length === 0) return;
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/expenses`;
+  try {
+    for (let i = 0; i < expensesToUpdate.length; i += 400) {
+      const chunk = expensesToUpdate.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'expenses', sanitizeId(item.id, 'exp')), {
+          category: sanitizeNonEmpty(item.nextCategory, 40, 'Other'),
+          subCategory: sanitizeNonEmpty(item.nextSubCategory, 60, 'General'),
           updatedAt: serverTimestamp(),
         });
       }

@@ -3,12 +3,14 @@ import { BellRing, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { auth } from './firebase';
 import { AdminDeleteRequestsModal } from './components/AdminDeleteRequestsModal';
-import { BottomNav } from './components/BottomNav';
+import { InvestmentsModule } from './components/InvestmentsModule';
 import { LedgerModule } from './components/LedgerModule';
 import { LoginScreen } from './components/LoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PinLockScreen, type PinScreenMode } from './components/PinLockScreen';
-import { SettingsSheet } from './components/SettingsSheet';
+import { RecurringBillsModal } from './components/RecurringBillsModal';
+import { SettingsSheet, type CategoryCatalogUpdatePayload } from './components/SettingsSheet';
+import { SideNavDrawer } from './components/SideNavDrawer';
 import { StepAmount } from './components/StepAmount';
 import { StepCategory } from './components/StepCategory';
 import { StepHousehold } from './components/StepHousehold';
@@ -18,8 +20,6 @@ import { StepSubCategory } from './components/StepSubCategory';
 import { SummaryChips } from './components/SummaryChips';
 import { TopHeader } from './components/TopHeader';
 import {
-  CATEGORIES,
-  SUB_CATEGORIES,
   type ActivityActionType,
   type ActivityLogEntry,
   type AppModule,
@@ -29,6 +29,7 @@ import {
   type ExpenseRecord,
   type Household,
   type PaymentMode,
+  type RecurringExpenseRule,
   type ThemeMode,
   type UserRole,
   type WizardDraft,
@@ -41,6 +42,12 @@ import {
   type AppLockConfig,
 } from './utils/appLock';
 import {
+  isManagedCategoryCatalog,
+  resolveActiveCategories,
+  resolveSubCategoriesForCategory,
+} from './utils/categories';
+import {
+  cloudBatchRenameExpenseCategories,
   cloudBatchRenameExpenseHomes,
   cloudClearAllExpenses,
   cloudCreateActivityLog,
@@ -89,18 +96,21 @@ import {
 import { setHapticsEnabled, triggerHaptic } from './utils/haptics';
 import {
   dismissNotificationBanner,
+  getLastSeenActivityTimestamp,
   getLastSeenExpenseTimestamp,
   getSystemNotificationPermission,
   isNotificationBannerDismissed,
   requestSystemNotificationPermission,
   sendSystemNotification,
   setExternalNotificationsEnabled,
+  setLastSeenActivityTimestamp,
   setLastSeenExpenseTimestamp,
   type SystemNotificationPermission,
 } from './utils/notifications';
-import { formatOrdinalDay, generateDueRecurringExpenses } from './utils/recurring';
+import { formatOrdinalDay, generateDueRecurringExpenses, getMonthKey } from './utils/recurring';
 import {
   createActivityLogEntry,
+  createRecurringRuleId,
   downloadLedgerBackup,
   loadActivityLogs,
   loadCustomCategories,
@@ -120,15 +130,61 @@ import {
 
 type AuthGateStatus = 'loading' | 'signed_out' | 'resolving' | 'authorized' | 'not_invited';
 
+const LAST_LOCAL_BACKUP_KEY = 'nidhi_last_local_backup_at_v1';
+
+const CONTRIBUTOR_UPDATE_NOTIFY_ACTIONS = new Set<ActivityActionType>([
+  'expense_updated',
+  'expense_deleted',
+  'expense_restored',
+  'delete_approved',
+  'delete_rejected',
+  'settings_updated',
+  'home_added',
+  'home_renamed',
+  'home_removed',
+  'recurring_added',
+  'recurring_updated',
+  'recurring_toggled',
+  'recurring_deleted',
+  'custom_category_added',
+  'category_updated',
+  'category_deleted',
+  'custom_subcategory_added',
+  'subcategory_updated',
+  'subcategory_deleted',
+  'json_restored',
+  'ledger_cleared',
+]);
+
+function loadLastLocalBackupAt(): string {
+  try {
+    return window.localStorage.getItem(LAST_LOCAL_BACKUP_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastLocalBackupAt(iso: string): void {
+  try {
+    window.localStorage.setItem(LAST_LOCAL_BACKUP_KEY, iso);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function createInitialDraft(preferredHome: Household): WizardDraft {
+  const today = new Date();
   return {
     rawAmount: '',
     category: null,
     subCategory: '',
     home: preferredHome,
     paymentMode: 'UPI',
-    date: getLocalDateString(),
+    date: getLocalDateString(today),
     note: '',
+    isRecurring: false,
+    recurringDayOfMonth: today.getDate(),
+    recurringTitle: '',
   };
 }
 
@@ -159,7 +215,7 @@ export default function App() {
   const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>(() => loadDeleteRequests());
 
   const [previewTheme, setPreviewTheme] = useState<ThemeMode | null>(null);
-  const [activeModule, setActiveModule] = useState<AppModule>('entry');
+  const [activeModule, setActiveModule] = useState<AppModule>('ledger');
   const [step, setStep] = useState<WizardStep>(1);
   const [draft, setDraft] = useState<WizardDraft>(() => {
     const initial = loadSettings();
@@ -167,8 +223,11 @@ export default function App() {
   });
 
   const [savedRecord, setSavedRecord] = useState<ExpenseRecord | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
   const [deleteRequestsOpen, setDeleteRequestsOpen] = useState(false);
+  const [lastLocalBackupAt, setLastLocalBackupAt] = useState<string>(() => loadLastLocalBackupAt());
 
   // 4-Digit PIN App Lock state (per-user device protection)
   const [pinScreenMode, setPinScreenMode] = useState<'none' | PinScreenMode>('none');
@@ -205,6 +264,7 @@ export default function App() {
   const recurringCheckedForSessionRef = useRef(false);
   const lastResolvedUidRef = useRef<string | null>(null);
   const notifiedExpenseIdsRef = useRef<Set<string>>(new Set());
+  const notifiedActivityIdsRef = useRef<Set<string>>(new Set());
 
   settingsRef.current = settings;
   expensesRef.current = expenses;
@@ -223,13 +283,27 @@ export default function App() {
     return emailOrName || settings.activeLogger || 'User';
   }, [googleUser, settings.activeLogger]);
 
+  const lastBackupAt = useMemo(() => {
+    const sheetTs = settings.lastSheetBackupAt || '';
+    const localTs = lastLocalBackupAt || '';
+    if (sheetTs && localTs) {
+      return sheetTs >= localTs ? sheetTs : localTs;
+    }
+    return sheetTs || localTs || '';
+  }, [settings.lastSheetBackupAt, lastLocalBackupAt]);
+
   const pendingDeleteCount = useMemo(
     () => deleteRequests.filter((r) => r.status === 'pending').length,
     [deleteRequests]
   );
 
+  const activeCategories = useMemo(
+    () => resolveActiveCategories(customCategories, customSubs),
+    [customCategories, customSubs]
+  );
+
   const allCategories = useMemo(() => {
-    const merged = new Set<string>([...CATEGORIES, ...customCategories]);
+    const merged = new Set<string>(activeCategories);
     for (const e of expenses) {
       if (e.category) merged.add(e.category);
     }
@@ -237,7 +311,7 @@ export default function App() {
       if (r.category) merged.add(r.category);
     }
     return Array.from(merged);
-  }, [customCategories, expenses, settings.recurringExpenses]);
+  }, [activeCategories, expenses, settings.recurringExpenses]);
 
   const showToast = useCallback((message: string, undoRecord?: ExpenseRecord) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -313,7 +387,7 @@ export default function App() {
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#0E1515' : '#F3F7F6');
+      metaTheme.setAttribute('content', isDark ? '#120F21' : '#F6F7FC');
     }
   }, [isDark]);
 
@@ -474,6 +548,7 @@ export default function App() {
       } else {
         lastResolvedUidRef.current = null;
         notifiedExpenseIdsRef.current.clear();
+        notifiedActivityIdsRef.current.clear();
         hiddenAtRef.current = null;
         setGoogleUser(null);
         setHasGoogleToken(false);
@@ -512,7 +587,9 @@ export default function App() {
         const elapsedSeconds = (Date.now() - hiddenAt) / 1000;
         if (elapsedSeconds >= cfg.autoLockSeconds) {
           setPreviewTheme(null);
+          setDrawerOpen(false);
           setSettingsOpen(false);
+          setRecurringModalOpen(false);
           setDeleteRequestsOpen(false);
           setPinScreenMode('unlock');
         }
@@ -695,9 +772,83 @@ export default function App() {
     const unsubLogs = subscribeToActivityLogs(
       uid,
       isBootstrapAdmin,
-      (list, docMemberMap) => {
+      (list, docMemberMap, meta) => {
         logMemberMapRef.current = docMemberMap;
         setActivityLogs(list);
+
+        if (!isAdminUser) {
+          const newestTs =
+            list.reduce(
+              (latest, item) => (item.timestamp > latest ? item.timestamp : latest),
+              ''
+            ) || new Date().toISOString();
+
+          if (meta.isInitial) {
+            const lastSeenAct = getLastSeenActivityTimestamp(uid);
+            if (lastSeenAct) {
+              const missedUpdates = list
+                .filter((entry) => {
+                  const actorUid = meta.actorUidMap.get(entry.id);
+                  return (
+                    Boolean(actorUid) &&
+                    actorUid !== uid &&
+                    CONTRIBUTOR_UPDATE_NOTIFY_ACTIONS.has(entry.action) &&
+                    entry.timestamp > lastSeenAct &&
+                    !notifiedActivityIdsRef.current.has(entry.id)
+                  );
+                })
+                .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+                .slice(-5);
+
+              if (missedUpdates.length > 0) {
+                for (const entry of missedUpdates) {
+                  notifiedActivityIdsRef.current.add(entry.id);
+                }
+                const latestUpd = missedUpdates[missedUpdates.length - 1];
+                const body =
+                  missedUpdates.length === 1
+                    ? `${latestUpd.actor}: ${latestUpd.title}${latestUpd.details ? ` · ${latestUpd.details}` : ''}`
+                    : `${missedUpdates.length} app updates while away. Latest: ${latestUpd.title}`;
+                void sendSystemNotification('Nidhi · App Updated', body, {
+                  tag: `nidhi-update-missed-${latestUpd.id}`,
+                  url: '/?open=ledger',
+                });
+                showToast(
+                  missedUpdates.length === 1
+                    ? `Update: ${latestUpd.title}`
+                    : `${missedUpdates.length} updates synced`
+                );
+              }
+            }
+            setLastSeenActivityTimestamp(uid, newestTs);
+          } else if (meta.newlyAdded.length > 0) {
+            const incomingUpdates = meta.newlyAdded.filter(
+              (item) =>
+                Boolean(item.actorUid) &&
+                item.actorUid !== uid &&
+                CONTRIBUTOR_UPDATE_NOTIFY_ACTIONS.has(item.entry.action) &&
+                !notifiedActivityIdsRef.current.has(item.entry.id)
+            );
+
+            if (incomingUpdates.length > 0) {
+              triggerHaptic('selection');
+              for (const { entry } of incomingUpdates) {
+                notifiedActivityIdsRef.current.add(entry.id);
+                void sendSystemNotification(
+                  'Nidhi · App Updated',
+                  `${entry.actor}: ${entry.title}${entry.details ? ` · ${entry.details}` : ''}`,
+                  {
+                    tag: `nidhi-update-${entry.id}`,
+                    url: '/?open=ledger',
+                  }
+                );
+              }
+              const latest = incomingUpdates[incomingUpdates.length - 1].entry;
+              showToast(`Update: ${latest.title}`);
+            }
+            setLastSeenActivityTimestamp(uid, newestTs);
+          }
+        }
       },
       onSubError
     );
@@ -837,7 +988,9 @@ export default function App() {
       pinScreenMode !== 'none' ||
       activeModule !== 'entry' ||
       step !== 1 ||
+      drawerOpen ||
       settingsOpen ||
+      recurringModalOpen ||
       deleteRequestsOpen ||
       savedRecord
     ) {
@@ -871,7 +1024,9 @@ export default function App() {
     pinScreenMode,
     activeModule,
     step,
+    drawerOpen,
     settingsOpen,
+    recurringModalOpen,
     deleteRequestsOpen,
     savedRecord,
     numericAmount,
@@ -891,12 +1046,8 @@ export default function App() {
 
   const handleSelectCategory = (category: ExpenseCategory) => {
     setDraft((prev) => {
-      const validBuiltIn = SUB_CATEGORIES[category] || [];
-      const validCustom = customSubs[category] || [];
-      const stillValid =
-        prev.category === category ||
-        validBuiltIn.includes(prev.subCategory) ||
-        validCustom.includes(prev.subCategory);
+      const validSubs = resolveSubCategoriesForCategory(category, customSubs);
+      const stillValid = prev.category === category || validSubs.includes(prev.subCategory);
 
       return {
         ...prev,
@@ -915,19 +1066,21 @@ export default function App() {
   const handleAddCustomCategory = (label: string) => {
     const cleaned = label.trim().slice(0, 40);
     if (!cleaned) return;
-    const existsAlready = allCategories.some(
+    const existsAlready = activeCategories.some(
       (cat) => cat.toLowerCase() === cleaned.toLowerCase()
     );
     if (existsAlready) return;
 
-    const nextCats = [...customCategories, cleaned].slice(0, 30);
+    const nextCats = isManagedCategoryCatalog(customSubs)
+      ? [...activeCategories, cleaned].slice(0, 30)
+      : [...customCategories, cleaned].slice(0, 30);
     setCustomCategories(nextCats);
     void cloudUpdateLedgerConfig({ customCategories: nextCats }).catch((err) =>
       reportCloudError(err, 'Could not sync custom category')
     );
     appendLog(
       'custom_category_added',
-      `Added custom category "${cleaned}"`,
+      `Added category "${cleaned}"`,
       'Available across expense wizard, filters, and recurring rules'
     );
   };
@@ -935,12 +1088,16 @@ export default function App() {
   const handleAddCustomSubCategory = (category: ExpenseCategory, label: string) => {
     const cleaned = label.trim().slice(0, 60);
     if (!cleaned) return;
-    const existing = customSubs[category] || [];
-    if (existing.includes(cleaned)) return;
+    const existingResolved = resolveSubCategoriesForCategory(category, customSubs);
+    if (existingResolved.some((s) => s.toLowerCase() === cleaned.toLowerCase())) return;
+
+    const existingStored = isManagedCategoryCatalog(customSubs)
+      ? existingResolved
+      : customSubs[category] || [];
 
     const nextMap: CustomSubCategoryMap = {
       ...customSubs,
-      [category]: [...existing, cleaned].slice(0, 30),
+      [category]: [...existingStored, cleaned].slice(0, 30),
     };
     setCustomSubs(nextMap);
     void cloudUpdateLedgerConfig({ customSubCategories: nextMap }).catch((err) =>
@@ -948,7 +1105,7 @@ export default function App() {
     );
     appendLog(
       'custom_subcategory_added',
-      `Added custom sub-category "${cleaned}"`,
+      `Added sub-category "${cleaned}"`,
       `Category: ${category}`
     );
   };
@@ -1088,10 +1245,33 @@ export default function App() {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    let createdRule: RecurringExpenseRule | null = null;
+    if (draft.isRecurring) {
+      const ruleTitle = (draft.recurringTitle.trim() || draft.subCategory).slice(0, 60);
+      const ruleId = createRecurringRuleId(ruleTitle);
+      const currentMonthKey = getMonthKey(new Date());
+      const draftMonthKey = draft.date.slice(0, 7);
+      createdRule = {
+        id: ruleId,
+        title: ruleTitle,
+        amount: numericAmount,
+        category: draft.category,
+        subCategory: draft.subCategory,
+        home: draft.home,
+        paymentMode: draft.paymentMode,
+        dayOfMonth: Math.max(1, Math.min(31, Math.round(draft.recurringDayOfMonth || 1))),
+        note: draft.note.trim(),
+        enabled: true,
+        lastGeneratedMonth: draftMonthKey === currentMonthKey ? currentMonthKey : undefined,
+        createdAt: nowIso,
+      };
+    }
 
     const newRecord: ExpenseRecord = {
       id,
@@ -1104,7 +1284,8 @@ export default function App() {
       logger: activeActorName,
       authorUid: googleUser.uid,
       note: draft.note.trim(),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      recurringRuleId: createdRule?.id,
     };
 
     const nextExpenses = [newRecord, ...expenses];
@@ -1117,6 +1298,22 @@ export default function App() {
     void cloudCreateExpense(newRecord, googleUser.uid, uids).catch((err) =>
       reportCloudError(err, 'Could not sync expense to cloud')
     );
+
+    if (createdRule) {
+      const nextRules = [createdRule, ...(settings.recurringExpenses || [])];
+      setSettings((prev) => ({
+        ...prev,
+        recurringExpenses: nextRules,
+      }));
+      void cloudUpdateLedgerConfig({ recurringExpenses: nextRules }).catch((err) =>
+        reportCloudError(err, 'Could not sync recurring schedule to cloud')
+      );
+      appendLog(
+        'recurring_added',
+        `Added recurring "${createdRule.title}" (${formatINR(createdRule.amount)})`,
+        `${createdRule.home} · Every ${formatOrdinalDay(createdRule.dayOfMonth)} · ${createdRule.subCategory}`
+      );
+    }
 
     appendLog(
       'expense_created',
@@ -1149,16 +1346,87 @@ export default function App() {
     if (nextModule === activeModule) return;
     triggerHaptic('selection');
     setActiveModule(nextModule);
-    appendLog(
-      'module_switched',
-      nextModule === 'ledger' ? 'Opened Nidhi Ledger' : 'Opened Add Expense wizard',
-      `Switched tab to ${nextModule === 'ledger' ? 'Ledger' : 'Add Expense'}`
+    const label =
+      nextModule === 'ledger'
+        ? 'Ledger'
+        : nextModule === 'investments'
+          ? 'Investments'
+          : 'Add Expense';
+    appendLog('module_switched', `Opened ${label}`, `Switched view to ${label}`);
+  };
+
+  const handleChangeRecurringRules = (nextRules: RecurringExpenseRule[]) => {
+    if (!googleUser) return;
+    const prevRules = settings.recurringExpenses || [];
+    const prevRecById = new Map(prevRules.map((r) => [r.id, r]));
+    const nextRecById = new Map(nextRules.map((r) => [r.id, r]));
+
+    for (const r of nextRules) {
+      const old = prevRecById.get(r.id);
+      if (!old) {
+        appendLog(
+          'recurring_added',
+          `Added recurring "${r.title}" (${formatINR(r.amount)})`,
+          `${r.home} · Every ${formatOrdinalDay(r.dayOfMonth)} · ${r.subCategory}`
+        );
+      } else if (
+        old.enabled !== r.enabled &&
+        old.amount === r.amount &&
+        old.dayOfMonth === r.dayOfMonth &&
+        old.title === r.title
+      ) {
+        appendLog(
+          'recurring_toggled',
+          `${r.enabled ? 'Resumed' : 'Paused'} recurring "${r.title}"`,
+          `${r.home} · ${formatINR(r.amount)} on every ${formatOrdinalDay(r.dayOfMonth)}`
+        );
+      } else if (
+        old.title !== r.title ||
+        old.amount !== r.amount ||
+        old.dayOfMonth !== r.dayOfMonth ||
+        old.home !== r.home ||
+        old.category !== r.category ||
+        old.subCategory !== r.subCategory ||
+        old.paymentMode !== r.paymentMode ||
+        old.note !== r.note ||
+        old.enabled !== r.enabled
+      ) {
+        appendLog(
+          'recurring_updated',
+          `Updated recurring "${r.title}"`,
+          `${formatINR(r.amount)} · ${r.home} · Every ${formatOrdinalDay(r.dayOfMonth)}`
+        );
+      }
+    }
+    for (const old of prevRules) {
+      if (!nextRecById.has(old.id)) {
+        appendLog(
+          'recurring_deleted',
+          `Deleted recurring "${old.title}"`,
+          `${formatINR(old.amount)} · ${old.home}`
+        );
+      }
+    }
+
+    const nextSettings: AppSettings = {
+      ...settings,
+      recurringExpenses: nextRules,
+    };
+    void cloudUpdateLedgerConfig({ recurringExpenses: nextRules }).catch((err) =>
+      reportCloudError(err, 'Could not sync recurring schedules to cloud')
     );
+
+    const generated = runRecurringAutoGeneration(nextSettings, expenses);
+    if (!generated) {
+      setSettings(nextSettings);
+    }
+    showToast('Recurring schedules updated');
   };
 
   const handleSaveSettings = (
     next: AppSettings,
-    renamedHomes: Array<{ from: string; to: string }>
+    renamedHomes: Array<{ from: string; to: string }>,
+    categoryUpdate?: CategoryCatalogUpdatePayload
   ) => {
     if (!googleUser) return;
     const prev = settings;
@@ -1277,10 +1545,12 @@ export default function App() {
     }
 
     let updatedExpenses = expenses;
+    let reconciledRecurring = next.recurringExpenses || [];
+
     if (renamedHomes.length > 0) {
       const renameMap = new Map(renamedHomes.map((r) => [r.from, r.to]));
       const cloudUpdates: Array<{ id: string; nextHome: string }> = [];
-      updatedExpenses = expenses.map((e) => {
+      updatedExpenses = updatedExpenses.map((e) => {
         const updatedHome = renameMap.get(e.home);
         if (updatedHome) {
           cloudUpdates.push({ id: e.id, nextHome: updatedHome });
@@ -1288,7 +1558,6 @@ export default function App() {
         }
         return e;
       });
-      setExpenses(updatedExpenses);
       void cloudBatchRenameExpenseHomes(cloudUpdates).catch((err) =>
         reportCloudError(err, 'Could not sync renamed home on all entries')
       );
@@ -1310,17 +1579,114 @@ export default function App() {
       }));
     }
 
+    if (categoryUpdate && categoryUpdate.changes.changed) {
+      const { changes } = categoryUpdate;
+      const catRenameMap = new Map(changes.renamedCategories.map((c) => [c.from, c.to]));
+      const subRenameMap = new Map<string, Map<string, string>>();
+      for (const s of changes.renamedSubCategories) {
+        const inner = subRenameMap.get(s.category) ?? new Map<string, string>();
+        inner.set(s.from, s.to);
+        subRenameMap.set(s.category, inner);
+      }
+
+      const categoryCloudUpdates: Array<{
+        id: string;
+        nextCategory: string;
+        nextSubCategory: string;
+      }> = [];
+
+      if (catRenameMap.size > 0 || subRenameMap.size > 0) {
+        updatedExpenses = updatedExpenses.map((e) => {
+          const nextCat = catRenameMap.get(e.category) ?? e.category;
+          const nextSub = subRenameMap.get(nextCat)?.get(e.subCategory) ?? e.subCategory;
+          if (nextCat !== e.category || nextSub !== e.subCategory) {
+            categoryCloudUpdates.push({
+              id: e.id,
+              nextCategory: nextCat,
+              nextSubCategory: nextSub,
+            });
+            return { ...e, category: nextCat, subCategory: nextSub };
+          }
+          return e;
+        });
+
+        reconciledRecurring = reconciledRecurring.map((r) => {
+          const nextCat = catRenameMap.get(r.category) ?? r.category;
+          const nextSub = subRenameMap.get(nextCat)?.get(r.subCategory) ?? r.subCategory;
+          if (nextCat !== r.category || nextSub !== r.subCategory) {
+            return { ...r, category: nextCat, subCategory: nextSub };
+          }
+          return r;
+        });
+
+        if (categoryCloudUpdates.length > 0) {
+          void cloudBatchRenameExpenseCategories(categoryCloudUpdates).catch((err) =>
+            reportCloudError(err, 'Could not sync renamed categories on all entries')
+          );
+        }
+      }
+
+      setCustomCategories(categoryUpdate.customCategories);
+      setCustomSubs(categoryUpdate.customSubCategories);
+
+      for (const cat of changes.addedCategories) {
+        appendLog('custom_category_added', `Added category "${cat}"`, 'Managed in Settings');
+      }
+      for (const r of changes.renamedCategories) {
+        appendLog('category_updated', `Renamed category "${r.from}"`, `${r.from} → ${r.to}`);
+      }
+      for (const cat of changes.deletedCategories) {
+        appendLog('category_deleted', `Deleted category "${cat}"`, 'Removed from active categories');
+      }
+      for (const s of changes.addedSubCategories) {
+        appendLog(
+          'custom_subcategory_added',
+          `Added sub-category "${s.subCategory}"`,
+          `Category: ${s.category}`
+        );
+      }
+      for (const s of changes.renamedSubCategories) {
+        appendLog(
+          'subcategory_updated',
+          `Renamed sub-category "${s.from}"`,
+          `${s.category}: ${s.from} → ${s.to}`
+        );
+      }
+      for (const s of changes.deletedSubCategories) {
+        appendLog(
+          'subcategory_deleted',
+          `Deleted sub-category "${s.subCategory}"`,
+          `Category: ${s.category}`
+        );
+      }
+    }
+
+    if (updatedExpenses !== expenses) {
+      setExpenses(updatedExpenses);
+    }
+
+    const finalSettings: AppSettings = {
+      ...next,
+      recurringExpenses: reconciledRecurring,
+    };
+
     void cloudUpdateLedgerConfig({
-      homes: next.homes,
-      cycleStartDate: next.cycleStartDate,
-      cycleEndDate: next.cycleEndDate,
-      budgetAlertThreshold: next.budgetAlertThreshold,
-      recurringExpenses: next.recurringExpenses,
+      homes: finalSettings.homes,
+      cycleStartDate: finalSettings.cycleStartDate,
+      cycleEndDate: finalSettings.cycleEndDate,
+      budgetAlertThreshold: finalSettings.budgetAlertThreshold,
+      recurringExpenses: finalSettings.recurringExpenses,
+      ...(categoryUpdate && categoryUpdate.changes.changed
+        ? {
+            customCategories: categoryUpdate.customCategories,
+            customSubCategories: categoryUpdate.customSubCategories,
+          }
+        : {}),
     }).catch((err) => reportCloudError(err, 'Could not sync settings to cloud'));
 
-    const generated = runRecurringAutoGeneration(next, updatedExpenses);
+    const generated = runRecurringAutoGeneration(finalSettings, updatedExpenses);
     if (!generated) {
-      setSettings(next);
+      setSettings(finalSettings);
       triggerHaptic('stepAdvance');
     }
 
@@ -1551,11 +1917,15 @@ export default function App() {
       activityLogs,
       deleteRequests
     );
+    const nowIso = new Date().toISOString();
+    saveLastLocalBackupAt(nowIso);
+    setLastLocalBackupAt(nowIso);
     appendLog(
       'json_backed_up',
       'Downloaded JSON backup',
       `${expenses.length} entries · ${activityLogs.length} logs`
     );
+    showToast('JSON backup downloaded');
   };
 
   const handleRestoreJSON = (jsonText: string) => {
@@ -1605,9 +1975,34 @@ export default function App() {
     try {
       await signInWithGoogleApp();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Could not complete Google Sign-In. Please allow popups and try again.');
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err || 'Google Sign-In failed.');
+
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('cancelled-popup-request')
+      ) {
+        return;
+      }
+
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+        setAuthError(
+          'Your browser blocked the Google Sign-In popup. Enable popups for this site in browser settings and try again.'
+        );
+      } else if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+        setAuthError('Network error during Google Sign-In. Check your internet connection and try again.');
+      } else {
+        setAuthError(`Could not complete Google Sign-In (${code || msg}).`);
       }
     } finally {
       setIsSigningInApp(false);
@@ -1621,8 +2016,11 @@ export default function App() {
     }
     lastResolvedUidRef.current = null;
     notifiedExpenseIdsRef.current.clear();
+    notifiedActivityIdsRef.current.clear();
     hiddenAtRef.current = null;
+    setDrawerOpen(false);
     setSettingsOpen(false);
+    setRecurringModalOpen(false);
     setDeleteRequestsOpen(false);
     setPinScreenMode('none');
     setAppLockConfig(null);
@@ -1637,9 +2035,11 @@ export default function App() {
     const mode = pinScreenMode;
     if (mode === 'setup') {
       setAppLockConfig(loadAppLockConfig(googleUser.uid));
+      setActiveModule('ledger');
       setPinScreenMode('none');
       showToast('4-digit app lock PIN saved');
     } else if (mode === 'unlock') {
+      setActiveModule('ledger');
       setPinScreenMode('none');
     } else if (mode === 'change') {
       setAppLockConfig(loadAppLockConfig(googleUser.uid));
@@ -1882,7 +2282,6 @@ export default function App() {
           mode={pinScreenMode}
           uid={googleUser.uid}
           userName={activeActorName}
-          userEmail={googleUser.email || ''}
           onSuccess={handlePinScreenSuccess}
           onForgotPinSignOut={pinScreenMode === 'unlock' ? handleForgotPinSignOut : undefined}
         />
@@ -1894,13 +2293,15 @@ export default function App() {
     <div className="min-h-[100dvh] w-full bg-m3-canvas flex justify-center sm:py-4 sm:px-3 transition-colors duration-200">
       <OfflineIndicator />
       {/* Mobile-First Single-Column App Shell (max-w 430px centered on desktop, full-bleed on mobile) */}
-      <div className="w-full max-w-[430px] h-[100dvh] sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(0,42,42,0.16)] sm:border sm:border-m3-outline-variant/50 flex flex-col overflow-hidden relative transition-colors duration-200">
+      <div className="w-full max-w-[430px] h-[100dvh] sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(24,18,54,0.2)] sm:border sm:border-m3-outline-variant/50 flex flex-col overflow-hidden relative transition-colors duration-200">
         {notifPermission === 'default' && !notifBannerDismissed && (
           <div className="px-3.5 py-2 bg-m3-primary-container/75 border-b border-m3-outline-variant/45 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <BellRing className="w-3.5 h-3.5 text-m3-on-primary-container shrink-0" />
               <span className="text-[11px] font-semibold text-m3-on-primary-container truncate">
-                Enable external device alerts for new expenses
+                {settings.activeRole === 'admin'
+                  ? 'Enable device alerts for expenses & requests'
+                  : 'Enable device alerts for expenses & app updates'}
               </span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
@@ -1925,22 +2326,21 @@ export default function App() {
             </div>
           </div>
         )}
+
         {activeModule === 'entry' ? (
           <>
             <TopHeader
               step={step}
+              userName={activeActorName}
               activeHome={draft.home}
               activeRole={settings.activeRole}
               pendingDeleteCount={pendingDeleteCount}
               spendSummary={liveSpend}
+              onOpenMenu={() => setDrawerOpen(true)}
               onToggleHome={handleToggleHomeInHeader}
               onOpenDeleteRequests={() => {
                 triggerHaptic('selection');
                 setDeleteRequestsOpen(true);
-              }}
-              onOpenSettings={() => {
-                triggerHaptic('selection');
-                setSettingsOpen(true);
               }}
               isComplete={Boolean(savedRecord)}
             />
@@ -1971,7 +2371,7 @@ export default function App() {
               {step === 2 && (
                 <StepCategory
                   selectedCategory={draft.category}
-                  customCategories={customCategories}
+                  categories={activeCategories}
                   onSelectCategory={handleSelectCategory}
                   onAddCustomCategory={handleAddCustomCategory}
                   onBack={() => goBackToStep(1)}
@@ -1985,7 +2385,7 @@ export default function App() {
                 <StepSubCategory
                   category={draft.category}
                   selectedSubCategory={draft.subCategory}
-                  customSubCategories={customSubs[draft.category] || []}
+                  subCategories={resolveSubCategoriesForCategory(draft.category, customSubs)}
                   onSelectSubCategory={handleSelectSubCategory}
                   onAddCustomSubCategory={handleAddCustomSubCategory}
                   onBack={() => goBackToStep(2)}
@@ -2010,13 +2410,25 @@ export default function App() {
                 <StepPayment
                   selectedMode={draft.paymentMode}
                   selectedDate={draft.date}
+                  isRecurring={draft.isRecurring}
+                  recurringDayOfMonth={draft.recurringDayOfMonth}
+                  recurringTitle={draft.recurringTitle}
+                  defaultRecurringTitle={draft.subCategory}
                   onSelectMode={(mode: PaymentMode) => {
                     triggerHaptic('selection');
                     setDraft((prev) => ({ ...prev, paymentMode: mode }));
                   }}
                   onSelectDate={(date: string) => {
                     triggerHaptic('selection');
-                    setDraft((prev) => ({ ...prev, date }));
+                    const parsedDay = Number(date.split('-')[2]) || new Date().getDate();
+                    setDraft((prev) => ({
+                      ...prev,
+                      date,
+                      recurringDayOfMonth: prev.isRecurring ? prev.recurringDayOfMonth : parsedDay,
+                    }));
+                  }}
+                  onChangeRecurring={(updates) => {
+                    setDraft((prev) => ({ ...prev, ...updates }));
                   }}
                   onBack={() => goBackToStep(4)}
                   onNext={() => advanceToStep(6)}
@@ -2041,6 +2453,14 @@ export default function App() {
               )}
             </main>
           </>
+        ) : activeModule === 'investments' ? (
+          <InvestmentsModule
+            userName={activeActorName}
+            lastBackupAt={lastBackupAt}
+            onOpenMenu={() => setDrawerOpen(true)}
+            onOpenLedger={() => handleChangeModule('ledger')}
+            onStartNewEntry={handleLogAnother}
+          />
         ) : (
           <LedgerModule
             expenses={expenses}
@@ -2050,9 +2470,11 @@ export default function App() {
             members={members}
             currentUserUid={googleUser.uid}
             currentUserName={activeActorName}
+            lastBackupAt={lastBackupAt}
             categories={allCategories}
             customSubs={customSubs}
             isDark={isDark}
+            onOpenMenu={() => setDrawerOpen(true)}
             onUpdateExpense={handleUpdateExpense}
             onDeleteExpense={handleDeleteExpense}
             onRequestDeleteExpense={handleRequestDeleteExpense}
@@ -2064,26 +2486,19 @@ export default function App() {
           />
         )}
 
-        {/* Dedicated 2-Module Bottom Navigation Bar */}
-        <BottomNav
-          activeModule={activeModule}
-          expenseCount={expenses.length}
-          onChangeModule={handleChangeModule}
-        />
-
-        {/* Snackbar Toast (positioned cleanly above BottomNav) */}
+        {/* Snackbar Toast */}
         {toast && (
           <div
             role="status"
             aria-live="polite"
-            className="absolute bottom-[78px] left-4 right-4 z-40 px-4 py-3 rounded-2xl bg-[#1C2828] dark:bg-[#E6EFEF] text-white dark:text-[#0E1515] text-xs font-medium shadow-lg flex items-center justify-between gap-3"
+            className="absolute bottom-4 left-4 right-4 z-40 px-4 py-3 rounded-2xl bg-[#20193B] dark:bg-[#ECE8FA] text-white dark:text-[#181626] text-xs font-medium shadow-lg flex items-center justify-between gap-3"
           >
             <span className="truncate">{toast.message}</span>
             {toast.undoRecord && (
               <button
                 type="button"
                 onClick={handleUndoDelete}
-                className="font-display font-bold text-[#BCECE7] dark:text-[#006A6A] hover:underline shrink-0 cursor-pointer"
+                className="font-display font-bold text-[#70DEC6] dark:text-[#3D2B7A] hover:underline shrink-0 cursor-pointer"
               >
                 Undo
               </button>
@@ -2092,13 +2507,43 @@ export default function App() {
         )}
       </div>
 
+      {/* Left-Hand Slide-Over Side Navigation Menu */}
+      <SideNavDrawer
+        isOpen={drawerOpen}
+        activeModule={activeModule}
+        userName={activeActorName}
+        activeRole={settings.activeRole}
+        lastBackupAt={lastBackupAt}
+        recurringCount={(settings.recurringExpenses || []).filter((r) => r.enabled).length}
+        appLockEnabled={Boolean(appLockConfig?.enabled)}
+        onClose={() => setDrawerOpen(false)}
+        onSelectModule={(mod) => {
+          if (mod === 'entry') {
+            handleLogAnother();
+          } else {
+            handleChangeModule(mod);
+          }
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenRecurringBills={() => setRecurringModalOpen(true)}
+        onLockNow={() => {
+          setPreviewTheme(null);
+          setDrawerOpen(false);
+          setSettingsOpen(false);
+          setRecurringModalOpen(false);
+          setDeleteRequestsOpen(false);
+          setPinScreenMode('unlock');
+        }}
+      />
+
       {/* Material You Settings Sheet */}
       {settingsOpen && (
         <SettingsSheet
           isOpen={settingsOpen}
           settings={settings}
-          categories={allCategories}
+          customCategories={customCategories}
           customSubs={customSubs}
+          lastBackupAt={lastBackupAt}
           expenseCount={expenses.length}
           logCount={activityLogs.length}
           googleUser={googleUser}
@@ -2152,6 +2597,17 @@ export default function App() {
         />
       )}
 
+      {/* Recurring Monthly Schedules Manager Modal (from left-hand menu) */}
+      <RecurringBillsModal
+        isOpen={recurringModalOpen}
+        rules={settings.recurringExpenses || []}
+        homeNames={settings.homes.map((h) => h.name)}
+        categories={activeCategories}
+        customSubs={customSubs}
+        onChangeRules={handleChangeRecurringRules}
+        onClose={() => setRecurringModalOpen(false)}
+      />
+
       {/* Admin Delete Request Notifications Modal */}
       <AdminDeleteRequestsModal
         isOpen={deleteRequestsOpen}
@@ -2169,7 +2625,6 @@ export default function App() {
           mode={pinScreenMode}
           uid={googleUser.uid}
           userName={activeActorName}
-          userEmail={googleUser.email || ''}
           onSuccess={handlePinScreenSuccess}
           onCancel={() => setPinScreenMode('none')}
           onForgotPinSignOut={handleForgotPinSignOut}

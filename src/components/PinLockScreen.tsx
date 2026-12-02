@@ -1,4 +1,4 @@
-import { ArrowLeft, Delete, Lock, LogOut, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, Delete, LogOut, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createOrUpdateAppPin, verifyAppPin } from '../utils/appLock';
 import { triggerHaptic } from '../utils/haptics';
@@ -9,7 +9,6 @@ interface PinLockScreenProps {
   mode: PinScreenMode;
   uid: string;
   userName: string;
-  userEmail: string;
   onSuccess: () => void;
   onCancel?: () => void;
   onForgotPinSignOut?: () => void;
@@ -24,7 +23,6 @@ export function PinLockScreen({
   mode,
   uid,
   userName,
-  userEmail,
   onSuccess,
   onCancel,
   onForgotPinSignOut,
@@ -212,6 +210,9 @@ export function PinLockScreen({
             ? 'Enter current 4-digit PIN'
             : 'Unlock Nidhi';
 
+  const safeDisplayName =
+    userName && !userName.includes('@') ? userName.trim() : 'Welcome back';
+
   const subtitle =
     stage === 'create_new'
       ? 'Protect your expense ledger with a 4-digit app lock PIN on this device.'
@@ -221,7 +222,7 @@ export function PinLockScreen({
           ? 'Confirm your current PIN to disable app lock on this device.'
           : stage === 'enter_current'
             ? 'Verify your existing PIN before creating a new one.'
-            : `${userName}${userEmail && userEmail !== userName ? ` · ${userEmail}` : ''}`;
+            : safeDisplayName;
 
   const canGoBackToCreate = stage === 'confirm_new';
 
@@ -275,9 +276,11 @@ export function PinLockScreen({
 
         {/* Center Lock Badge, Copy & 4 PIN Dots */}
         <div className="flex flex-col items-center text-center px-2">
-          <div className="w-14 h-14 rounded-[20px] bg-m3-primary-container text-m3-on-primary-container flex items-center justify-center mb-4 shadow-sm">
-            <Lock className="w-6 h-6" strokeWidth={2.3} />
-          </div>
+          <img
+            src="/assets/aistudio/image_b4b9a794.png"
+            alt="Nidhi logo"
+            className="w-16 h-16 rounded-[20px] object-cover shadow-md ring-1 ring-m3-primary/20 mb-4"
+          />
 
           <h1 className="font-display text-2xl font-extrabold tracking-tight text-m3-on-surface">
             {title}

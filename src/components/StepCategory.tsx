@@ -14,12 +14,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { useState, type ComponentType, type FormEvent } from 'react';
-import { CATEGORIES, type ExpenseCategory } from '../types/expense';
+import type { ExpenseCategory } from '../types/expense';
 import { triggerHaptic } from '../utils/haptics';
 
 interface StepCategoryProps {
   selectedCategory: ExpenseCategory | null;
-  customCategories: string[];
+  categories: ExpenseCategory[];
   onSelectCategory: (category: ExpenseCategory) => void;
   onAddCustomCategory: (label: string) => void;
   onBack: () => void;
@@ -87,7 +87,7 @@ const CUSTOM_CATEGORY_META: CategoryVisualMeta = {
 
 export function StepCategory({
   selectedCategory,
-  customCategories,
+  categories,
   onSelectCategory,
   onAddCustomCategory,
   onBack,
@@ -96,7 +96,7 @@ export function StepCategory({
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customValue, setCustomValue] = useState('');
 
-  const mergedCategories = Array.from(new Set([...CATEGORIES, ...customCategories]));
+  const mergedCategories = Array.from(new Set(categories.filter(Boolean)));
 
   const handleCustomSubmit = (e: FormEvent) => {
     e.preventDefault();

@@ -154,6 +154,8 @@ export async function sendSystemNotification(
   }
 }
 
+const LAST_SEEN_ACTIVITY_KEY_PREFIX = 'nidhi_last_seen_activity_at_';
+
 export function getLastSeenExpenseTimestamp(uid: string): string | null {
   try {
     return window.localStorage.getItem(`${LAST_SEEN_KEY_PREFIX}${uid}`);
@@ -166,6 +168,23 @@ export function setLastSeenExpenseTimestamp(uid: string, isoTimestamp: string): 
   try {
     if (!isoTimestamp) return;
     window.localStorage.setItem(`${LAST_SEEN_KEY_PREFIX}${uid}`, isoTimestamp);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLastSeenActivityTimestamp(uid: string): string | null {
+  try {
+    return window.localStorage.getItem(`${LAST_SEEN_ACTIVITY_KEY_PREFIX}${uid}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastSeenActivityTimestamp(uid: string, isoTimestamp: string): void {
+  try {
+    if (!isoTimestamp) return;
+    window.localStorage.setItem(`${LAST_SEEN_ACTIVITY_KEY_PREFIX}${uid}`, isoTimestamp);
   } catch {
     // Ignore storage errors
   }

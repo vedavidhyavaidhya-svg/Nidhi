@@ -1,11 +1,11 @@
 import { ArrowLeft, ArrowRight, Check, Plus, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { SUB_CATEGORIES, type ExpenseCategory } from '../types/expense';
+import type { ExpenseCategory } from '../types/expense';
 
 interface StepSubCategoryProps {
   category: ExpenseCategory;
   selectedSubCategory: string;
-  customSubCategories: string[];
+  subCategories: string[];
   onSelectSubCategory: (subCategory: string) => void;
   onAddCustomSubCategory: (category: ExpenseCategory, label: string) => void;
   onBack: () => void;
@@ -15,7 +15,7 @@ interface StepSubCategoryProps {
 export function StepSubCategory({
   category,
   selectedSubCategory,
-  customSubCategories,
+  subCategories,
   onSelectSubCategory,
   onAddCustomSubCategory,
   onBack,
@@ -24,13 +24,8 @@ export function StepSubCategory({
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [customValue, setCustomValue] = useState('');
 
-  const builtIn = SUB_CATEGORIES[category] || [];
-  const mergedOptions = Array.from(
-    new Set([
-      ...(builtIn.length > 0 ? builtIn : ['General']),
-      ...customSubCategories,
-    ])
-  );
+  const cleaned = Array.from(new Set(subCategories.filter(Boolean)));
+  const mergedOptions = cleaned.length > 0 ? cleaned : ['General'];
 
   const handleCustomSubmit = (e: FormEvent) => {
     e.preventDefault();

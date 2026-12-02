@@ -1,14 +1,13 @@
 import { Pencil, Plus, Repeat, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
-  CATEGORIES,
   PAYMENT_MODES,
-  SUB_CATEGORIES,
   type ExpenseCategory,
   type Household,
   type PaymentMode,
   type RecurringExpenseRule,
 } from '../types/expense';
+import { resolveSubCategoriesForCategory } from '../utils/categories';
 import { formatINR, getLocalDateString } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -115,29 +114,33 @@ export function RecurringExpensesSection({
   const availableCategories = useMemo(
     () =>
       Array.from(
-        new Set([...CATEGORIES, ...categories, ...(editorDraft ? [editorDraft.category] : [])])
+        new Set([...categories, ...(editorDraft ? [editorDraft.category] : [])].filter(Boolean))
       ),
     [categories, editorDraft]
   );
 
   const subOptions = useMemo(() => {
     if (!editorDraft) return [];
-    const base = SUB_CATEGORIES[editorDraft.category] || [];
-    const custom = customSubs[editorDraft.category] || [];
-    const merged = Array.from(new Set([...base, ...custom, editorDraft.subCategory].filter(Boolean)));
+    const resolved = resolveSubCategoriesForCategory(editorDraft.category, customSubs);
+    const merged = Array.from(new Set([...resolved, editorDraft.subCategory].filter(Boolean)));
     return merged.length > 0 ? merged : ['General'];
   }, [editorDraft, customSubs]);
 
   const openNewEditor = (template?: RuleTemplate) => {
     triggerHaptic('selection');
     setDraftError(null);
-    const cat: ExpenseCategory = template?.category ?? 'Household/Maintenance';
+    const fallbackCat = categories[0] || 'Household/Maintenance';
+    const cat: ExpenseCategory =
+      template?.category && categories.includes(template.category)
+        ? template.category
+        : template?.category ?? fallbackCat;
+    const catSubs = resolveSubCategoriesForCategory(cat, customSubs);
     setEditorDraft({
       id: null,
       title: template?.title ?? '',
       amountStr: '',
       category: cat,
-      subCategory: template?.subCategory ?? SUB_CATEGORIES[cat]?.[0] ?? 'General',
+      subCategory: template?.subCategory ?? catSubs[0] ?? 'General',
       home: defaultHome,
       paymentMode: template?.paymentMode ?? 'UPI',
       dayOfMonth: template?.dayOfMonth ?? 1,
@@ -204,8 +207,7 @@ export function RecurringExpensesSection({
       category: editorDraft.category,
       subCategory:
         editorDraft.subCategory.trim() ||
-        SUB_CATEGORIES[editorDraft.category]?.[0] ||
-        customSubs[editorDraft.category]?.[0] ||
+        resolveSubCategoriesForCategory(editorDraft.category, customSubs)[0] ||
         'General',
       home: homeNames.includes(editorDraft.home) ? editorDraft.home : defaultHome,
       paymentMode: editorDraft.paymentMode,
@@ -459,7 +461,7 @@ export function RecurringExpensesSection({
                     ...editorDraft,
                     category: nextCat,
                     subCategory:
-                      SUB_CATEGORIES[nextCat]?.[0] || customSubs[nextCat]?.[0] || 'General',
+                      resolveSubCategoriesForCategory(nextCat, customSubs)[0] || 'General',
                   });
                 }}
                 className="w-full h-10 px-2.5 rounded-xl bg-m3-surface-low border border-m3-outline-variant/70 text-xs font-semibold text-m3-on-surface focus:outline-none focus:border-m3-primary"

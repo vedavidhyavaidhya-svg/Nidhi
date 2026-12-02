@@ -19,12 +19,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import {
-  CATEGORIES,
-  type AppSettings,
-  type ExpenseCategory,
-  type ExpenseRecord,
-  type Household,
+import type {
+  AppSettings,
+  ExpenseCategory,
+  ExpenseRecord,
+  Household,
 } from '../types/expense';
 import {
   computeCategoryBreakdown,
@@ -141,7 +140,7 @@ export function LedgerSummaryAndTrends({
     const computed = computeCategoryBreakdown(scopedExpenses);
     const byCat = new Map(computed.map((r) => [r.category, r]));
     const allCats = Array.from(
-      new Set([...CATEGORIES, ...categories, ...computed.map((r) => r.category)])
+      new Set([...categories, ...computed.map((r) => r.category)].filter(Boolean))
     );
     return allCats
       .map((cat) => {

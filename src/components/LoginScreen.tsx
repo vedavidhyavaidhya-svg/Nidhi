@@ -1,4 +1,4 @@
-import { Cloud, Lock, LogOut, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
+import { Cloud, Lock, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -26,14 +26,22 @@ export function LoginScreen({
       <div className="w-full max-w-[430px] min-h-[100dvh] sm:min-h-0 sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(0,42,42,0.16)] sm:border sm:border-m3-outline-variant/50 flex flex-col justify-between p-6 relative overflow-hidden">
         {/* Top brand mark */}
         <div className="pt-6">
-          <div className="w-14 h-14 rounded-[20px] bg-m3-primary text-m3-on-primary flex items-center justify-center shadow-sm mb-5">
-            <Wallet className="w-7 h-7" strokeWidth={2.2} />
+          <div className="flex items-center gap-3.5 mb-3">
+            <img
+              src="/assets/aistudio/image_b4b9a794.png"
+              alt="Nidhi logo"
+              className="w-14 h-14 rounded-[18px] object-cover shadow-md ring-1 ring-m3-primary/20 shrink-0"
+            />
+            <div>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-m3-on-surface leading-tight">
+                Nidhi
+              </h1>
+              <p className="text-xs font-semibold text-m3-secondary mt-0.5">
+                Expenses &amp; Wealth Ledger
+              </p>
+            </div>
           </div>
-
-          <h1 className="font-display text-3xl font-extrabold tracking-tight text-m3-on-surface">
-            Nidhi
-          </h1>
-          <p className="text-sm text-m3-on-surface-variant mt-1.5 leading-relaxed">
+          <p className="text-sm text-m3-on-surface-variant mt-2 leading-relaxed">
             Personal &amp; household Indian Rupee expense ledger with real-time cloud sync.
           </p>
         </div>

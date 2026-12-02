@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Plus,
+  Repeat,
   StickyNote,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import {
   type HomeSpendSummary,
 } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
+import { formatOrdinalDay } from '../utils/recurring';
 
 const QUICK_NOTE_SUGGESTIONS = ['Weekly stock-up', 'Monthly bill', 'Guest visit', 'Urgent'];
 
@@ -67,6 +69,13 @@ export function StepReview({
           <p className="text-xs text-m3-on-surface-variant mt-1 tabular-nums">
             Paid via {savedRecord.paymentMode} · {formatEntryDateTime12Hour(savedRecord)} · {savedRecord.logger}
           </p>
+
+          {savedRecord.recurringRuleId && (
+            <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-m3-secondary">
+              <Repeat className="w-3.5 h-3.5 shrink-0" />
+              <span>Saved as monthly recurring expense</span>
+            </p>
+          )}
 
           {savedRecord.note && (
             <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-m3-on-surface max-w-[300px]">
@@ -180,6 +189,22 @@ export function StepReview({
                 {draft.paymentMode} · {formatDateDDMMYYYY(draft.date)}
               </span>
             </button>
+
+            {draft.isRecurring && (
+              <button
+                type="button"
+                onClick={() => onEditStep(5)}
+                className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-80"
+              >
+                <span className="text-xs text-m3-on-surface-variant inline-flex items-center gap-1">
+                  <Repeat className="w-3.5 h-3.5 text-m3-secondary" />
+                  <span>Recurring</span>
+                </span>
+                <span className="text-sm font-semibold text-m3-secondary text-right tabular-nums">
+                  Monthly · Every {formatOrdinalDay(draft.recurringDayOfMonth)}
+                </span>
+              </button>
+            )}
 
             <div className="w-full py-3.5 flex items-center justify-between gap-3">
               <span className="text-xs text-m3-on-surface-variant">Logged by</span>

@@ -309,14 +309,13 @@ export function loadCustomCategories(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const builtInLower = new Set(CATEGORIES.map((c) => c.toLowerCase()));
     const seen = new Set<string>();
     const cleaned: string[] = [];
     for (const item of parsed) {
       if (typeof item !== 'string') continue;
       const trimmed = item.trim();
       const lower = trimmed.toLowerCase();
-      if (!trimmed || builtInLower.has(lower) || seen.has(lower)) continue;
+      if (!trimmed || seen.has(lower)) continue;
       seen.add(lower);
       cleaned.push(trimmed);
     }
@@ -532,14 +531,12 @@ export function parseLedgerBackup(jsonText: string): LedgerBackupPayload | null 
         )
       : [];
 
-    const builtInLower = new Set(CATEGORIES.map((c) => c.toLowerCase()));
     const customCategories: string[] = Array.isArray(parsed.customCategories)
       ? Array.from(
           new Set(
             parsed.customCategories
               .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
               .map((c) => c.trim())
-              .filter((c) => !builtInLower.has(c.toLowerCase()))
           )
         )
       : [];

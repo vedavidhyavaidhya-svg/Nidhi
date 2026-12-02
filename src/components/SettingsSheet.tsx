@@ -18,12 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   type AppSettings,
-  type ExpenseCategory,
   type HomeConfig,
-  type RecurringExpenseRule,
   type ThemeMode,
 } from '../types/expense';
 import {
@@ -31,7 +29,14 @@ import {
   setAppLockEnabled,
   type AppLockConfig,
 } from '../utils/appLock';
+import {
+  buildEditableCategoryCatalog,
+  serializeManagedCategoryCatalog,
+  type CategoryCatalogChanges,
+  type EditableCategoryRow,
+} from '../utils/categories';
 import type { CloudInvite, CloudMember } from '../utils/cloudSync';
+import { formatDateTime12Hour } from '../utils/finance';
 import type { LinkedSpreadsheetInfo } from '../utils/googleSheets';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -46,16 +51,23 @@ import {
 } from '../utils/notifications';
 import { checkForAppUpdate } from '../utils/pwaUpdates';
 import { createHomeId, type CustomSubCategoryMap } from '../utils/storage';
+import { CategoryManagerSection } from './CategoryManagerSection';
 import { GoogleSheetsBackupSection } from './GoogleSheetsBackupSection';
 import { HouseholdMembersSection } from './HouseholdMembersSection';
 import { PWAInstallButton } from './PWAInstallButton';
-import { RecurringExpensesSection } from './RecurringExpensesSection';
+
+export interface CategoryCatalogUpdatePayload {
+  customCategories: string[];
+  customSubCategories: CustomSubCategoryMap;
+  changes: CategoryCatalogChanges;
+}
 
 interface SettingsSheetProps {
   isOpen: boolean;
   settings: AppSettings;
-  categories: ExpenseCategory[];
+  customCategories: string[];
   customSubs: CustomSubCategoryMap;
+  lastBackupAt: string;
   expenseCount: number;
   logCount: number;
   googleUser: User;
@@ -71,7 +83,11 @@ interface SettingsSheetProps {
   onLockNow: () => void;
   onClose: () => void;
   onPreviewTheme: (theme: ThemeMode) => void;
-  onSaveSettings: (next: AppSettings, renamedHomes: Array<{ from: string; to: string }>) => void;
+  onSaveSettings: (
+    next: AppSettings,
+    renamedHomes: Array<{ from: string; to: string }>,
+    categoryUpdate?: CategoryCatalogUpdatePayload
+  ) => void;
   onGoogleSignInForSheets: () => Promise<void>;
   onSignOutApp: () => Promise<void>;
   onInviteContributor: (email: string) => Promise<void>;
@@ -103,8 +119,9 @@ const AUTO_LOCK_OPTIONS: Array<{ label: string; seconds: number }> = [
 export function SettingsSheet({
   isOpen,
   settings,
-  categories,
+  customCategories,
   customSubs,
+  lastBackupAt,
   expenseCount,
   logCount,
   googleUser,
@@ -145,6 +162,15 @@ export function SettingsSheet({
       monthlyBudget: h.monthlyBudget,
     }))
   );
+  const [initialCategoryCatalog] = useState<EditableCategoryRow[]>(() =>
+    buildEditableCategoryCatalog(customCategories, customSubs)
+  );
+  const [categoryRows, setCategoryRows] = useState<EditableCategoryRow[]>(() =>
+    initialCategoryCatalog.map((row) => ({
+      ...row,
+      subCategories: row.subCategories.map((sub) => ({ ...sub })),
+    }))
+  );
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
   const [theme, setTheme] = useState<ThemeMode>(settings.theme);
   const [notifPermission, setNotifPermission] = useState<SystemNotificationPermission>(() =>
@@ -155,20 +181,12 @@ export function SettingsSheet({
   );
   const [isRequestingNotif, setIsRequestingNotif] = useState(false);
   const [testAlertStatus, setTestAlertStatus] = useState<string | null>(null);
-  const [recurringRules, setRecurringRules] = useState<RecurringExpenseRule[]>(() =>
-    (settings.recurringExpenses || []).map((r) => ({ ...r }))
-  );
   const [confirmClear, setConfirmClear] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const liveHomeNames = useMemo(() => {
-    const names = homeRows.map((r) => r.name.trim()).filter(Boolean);
-    return names.length > 0 ? Array.from(new Set(names)) : ['Own Home'];
-  }, [homeRows]);
 
   if (!isOpen) return null;
 
@@ -200,7 +218,9 @@ export function SettingsSheet({
         triggerHaptic('saveSuccess');
         await sendSystemNotification(
           'Nidhi · External Notifications Enabled',
-          'You will now receive device alerts whenever Admin or Contributor adds an expense.',
+          isAdmin
+            ? 'You will now receive device alerts whenever expenses or delete requests arrive.'
+            : 'You will now receive device alerts for new expenses and app updates.',
           { tag: 'nidhi-notif-enabled', force: true }
         );
         setTestAlertStatus('Enabled! Check your device notification bar.');
@@ -316,11 +336,21 @@ export function SettingsSheet({
       return;
     }
 
+    const serializedCatalog = serializeManagedCategoryCatalog(
+      initialCategoryCatalog,
+      categoryRows
+    );
+    if (serializedCatalog.error) {
+      triggerHaptic('error');
+      setFormError(serializedCatalog.error);
+      return;
+    }
+
     const renameMap = new Map(renamedHomes.map((r) => [r.from, r.to]));
     const validHomeNames = new Set(cleanedHomes.map((h) => h.name));
     const fallbackHomeName = cleanedHomes[0].name;
 
-    const reconciledRecurring = recurringRules.map((rule) => {
+    const reconciledRecurring = (settings.recurringExpenses || []).map((rule) => {
       const renamed = renameMap.get(rule.home);
       const nextHome = renamed
         ? renamed
@@ -338,7 +368,14 @@ export function SettingsSheet({
         theme,
         recurringExpenses: reconciledRecurring,
       },
-      renamedHomes
+      renamedHomes,
+      serializedCatalog.changes.changed
+        ? {
+            customCategories: serializedCatalog.customCategories,
+            customSubCategories: serializedCatalog.customSubCategories,
+            changes: serializedCatalog.changes,
+          }
+        : undefined
     );
     onClose();
   };
@@ -381,7 +418,7 @@ export function SettingsSheet({
               </h2>
               <p className="text-[11px] text-m3-on-surface-variant">
                 {isAdmin
-                  ? 'Account, members, homes, recurring bills & backups'
+                  ? 'Account, members, categories, homes & backups'
                   : 'Account, theme, notifications & personal exports'}
               </p>
             </div>
@@ -543,7 +580,9 @@ export function SettingsSheet({
                   <div className="text-xs text-m3-on-surface-variant">
                     {notifPermission === 'granted'
                       ? extNotifEnabled
-                        ? 'Active · Device alerts on for Admin & Contributor entries'
+                        ? isAdmin
+                          ? 'Active · Device alerts on for expenses & delete requests'
+                          : 'Active · Device alerts on for expenses & app updates'
                         : 'Muted on this device'
                       : notifPermission === 'denied'
                         ? 'Blocked in browser site settings'
@@ -551,7 +590,9 @@ export function SettingsSheet({
                           ? 'Add Nidhi to Home Screen to enable iPhone alerts'
                           : notifPermission === 'unsupported'
                             ? 'Not supported in this browser'
-                            : 'Receive device alerts when Admin or Contributor adds an expense'}
+                            : isAdmin
+                              ? 'Receive device alerts for new expenses & delete requests'
+                              : 'Receive device alerts for expenses & app changes'}
                   </div>
                 </div>
               </div>
@@ -784,13 +825,13 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Recurring Monthly Expenses Manager */}
-              <RecurringExpensesSection
-                rules={recurringRules}
-                homeNames={liveHomeNames}
-                categories={categories}
-                customSubs={customSubs}
-                onChangeRules={setRecurringRules}
+              {/* Admin Categories & Sub-Categories Manager */}
+              <CategoryManagerSection
+                rows={categoryRows}
+                onChangeRows={(next) => {
+                  setFormError(null);
+                  setCategoryRows(next);
+                }}
               />
 
               {formError && <p className="text-xs font-semibold text-m3-error">{formError}</p>}
@@ -816,18 +857,18 @@ export function SettingsSheet({
             </>
           ) : (
             <div className="p-3.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/55 text-xs text-m3-on-surface-variant leading-relaxed">
-              Shared households, recurring bills, and Google Sheets backups are managed by your household Admin. You can log and edit expenses, add custom categories, receive expense notifications, and request entry deletions.
+              Shared households, categories, and Google Sheets backups are managed by your household Admin. You can log and edit expenses, mark expenses as recurring, receive update alerts, and request entry deletions.
             </div>
           )}
 
           {/* Export & Backup Files */}
           <div className="pt-3 border-t border-m3-outline-variant/45 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-display text-xs font-bold text-m3-on-surface-variant">
                 Exports &amp; backup files
               </span>
-              <span className="text-xs text-m3-on-surface-variant tabular-nums">
-                {expenseCount} {expenseCount === 1 ? 'entry' : 'entries'}
+              <span className="text-[11px] text-m3-on-surface-variant tabular-nums truncate">
+                {lastBackupAt ? `Last: ${formatDateTime12Hour(lastBackupAt)}` : 'No backup yet'}
               </span>
             </div>
 

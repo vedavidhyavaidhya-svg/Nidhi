@@ -2,69 +2,69 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  /* Material You (Material 3) Light Theme — Soft Teal & Slate Tokens */
-  --m3-bg: #F3F7F6;
-  --m3-canvas: #E4ECEB;
-  --m3-surface: #FAFDFC;
-  --m3-surface-low: #EFF5F4;
-  --m3-surface-container: #E7F0EE;
-  --m3-surface-high: #DCE8E6;
-  --m3-surface-highest: #D2E1DF;
+  /* Material You (Material 3) Light Theme — Nidhi Logo Indigo, Teal & Warm Gold Tokens */
+  --m3-bg: #F6F7FC;
+  --m3-canvas: #E8EAF4;
+  --m3-surface: #FFFFFF;
+  --m3-surface-low: #F0F1FA;
+  --m3-surface-container: #E7E9F6;
+  --m3-surface-high: #DCDFF0;
+  --m3-surface-highest: #CFD3EA;
 
-  --m3-primary: #006A6A;
-  --m3-primary-hover: #005858;
+  --m3-primary: #3D2B7A;
+  --m3-primary-hover: #2F1F64;
   --m3-on-primary: #FFFFFF;
-  --m3-primary-container: #BCECE7;
-  --m3-on-primary-container: #002020;
+  --m3-primary-container: #E6DEFF;
+  --m3-on-primary-container: #1C0D47;
 
-  --m3-secondary: #4A6363;
-  --m3-secondary-container: #CCE8E7;
-  --m3-on-secondary-container: #051F1F;
+  --m3-secondary: #0E6E6E;
+  --m3-secondary-container: #CEF1E9;
+  --m3-on-secondary-container: #042929;
 
-  --m3-on-surface: #171D1D;
-  --m3-on-surface-variant: #3F4948;
-  --m3-outline: #6F7978;
-  --m3-outline-variant: #BEC9C7;
+  --m3-on-surface: #181626;
+  --m3-on-surface-variant: #4A4660;
+  --m3-outline: #746F8A;
+  --m3-outline-variant: #C6C4D9;
 
   --m3-error: #B3261E;
   --m3-error-container: #FCE8E6;
   --m3-on-error-container: #410E0B;
 
-  --m3-warning: #8A5300;
-  --m3-warning-container: #FFF0D9;
+  --m3-warning: #8C6115;
+  --m3-warning-container: #FBF1DA;
 }
 
 .dark {
-  /* Material You (Material 3) High-Contrast Dark Theme — Deep Slate & Bright Teal Tokens */
-  --m3-bg: #0E1515;
-  --m3-canvas: #060A0A;
-  --m3-surface: #151F1F;
-  --m3-surface-low: #1A2626;
-  --m3-surface-container: #202E2E;
-  --m3-surface-high: #283838;
-  --m3-surface-highest: #324545;
+  /* Material You (Material 3) High-Contrast Dark Theme — Midnight Indigo, Mint & Lavender Tokens */
+  --m3-bg: #120F21;
+  --m3-canvas: #090713;
+  --m3-surface: #1B1730;
+  --m3-surface-low: #211C39;
+  --m3-surface-container: #282346;
+  --m3-surface-high: #322C54;
+  --m3-surface-highest: #3D3665;
 
-  --m3-primary: #5CE1DA;
-  --m3-primary-hover: #7AEBE5;
-  --m3-on-primary: #003535;
-  --m3-primary-container: #004F4F;
-  --m3-on-primary-container: #B2F5F0;
+  --m3-primary: #C4AEFF;
+  --m3-primary-hover: #D4C4FF;
+  --m3-on-primary: #21104E;
+  --m3-primary-container: #392870;
+  --m3-on-primary-container: #ECE4FF;
 
-  --m3-secondary: #B1CCCC;
-  --m3-secondary-container: #2B4242;
-  --m3-on-secondary-container: #D3EEED;
+  --m3-secondary: #70DEC6;
+  --m3-secondary-container: #10494A;
+  --m3-on-secondary-container: #CFF7EE;
 
-  --m3-on-surface: #ECF4F4;
-  --m3-on-surface-variant: #B5C7C6;
-  --m3-outline: #869897;
-  --m3-outline-variant: #394A49;
+  --m3-on-surface: #F2EFFB;
+  --m3-on-surface-variant: #BCB6D4;
+  --m3-outline: #8D86A8;
+  --m3-outline-variant: #413B5E;
 
   --m3-error: #FFB4AB;
   --m3-error-container: #6E100E;
   --m3-on-error-container: #FFDAD6;
 
-  --m3-warning: #FFD180;
-  --m3-warning-container: #4D2F00;
+  --m3-warning: #E5C178;
+  --m3-warning-container: #4A3611;
 }
 
 @theme inline {

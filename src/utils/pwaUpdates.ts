@@ -1,4 +1,5 @@
 import { registerSW } from 'virtual:pwa-register';
+import { sendSystemNotification } from './notifications';
 
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const MIN_FOREGROUND_CHECK_GAP_MS = 30 * 1000;
@@ -23,8 +24,8 @@ function safeCheckRegistration(force = false): Promise<boolean> {
 
 /**
  * Initializes PWA service worker auto-updates so installed phones and browsers
- * automatically detect new builds on reopen, focus, reconnect, and reload cleanly
- * once the new service worker activates.
+ * automatically detect new builds on reopen, focus, reconnect, notify the user,
+ * and reload cleanly once the new service worker activates.
  */
 export function initPwaAutoUpdate(): void {
   if (initialized || typeof window === 'undefined') return;
@@ -39,7 +40,14 @@ export function initPwaAutoUpdate(): void {
     // Only reload when replacing an existing active controller (not on first install)
     if (!hadController || hasReloaded) return;
     hasReloaded = true;
-    window.location.reload();
+    void sendSystemNotification(
+      'Nidhi · App Updated',
+      'A new version of Nidhi has been installed with the latest changes.',
+      { tag: 'nidhi-app-updated', url: '/' }
+    );
+    window.setTimeout(() => {
+      window.location.reload();
+    }, 350);
   });
 
   triggerSwUpdate = registerSW({
@@ -59,6 +67,11 @@ export function initPwaAutoUpdate(): void {
       }, UPDATE_CHECK_INTERVAL_MS);
     },
     onNeedRefresh() {
+      void sendSystemNotification(
+        'Nidhi · App Update Ready',
+        'Updating Nidhi to the latest version.',
+        { tag: 'nidhi-app-updated', url: '/' }
+      );
       if (triggerSwUpdate) {
         void triggerSwUpdate(true);
       }

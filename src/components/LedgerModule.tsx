@@ -9,12 +9,12 @@ import {
   Fuel,
   HeartHandshake,
   Home,
+  Menu,
   Package,
   Pencil,
   Plus,
   Repeat,
   Search,
-  Settings,
   ShoppingBasket,
   Stethoscope,
   StickyNote,
@@ -27,9 +27,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type ComponentType, type FormEvent } from 'react';
 import {
-  CATEGORIES,
   PAYMENT_MODES,
-  SUB_CATEGORIES,
   type ActivityActionType,
   type ActivityLogEntry,
   type AppSettings,
@@ -40,10 +38,12 @@ import {
   type Household,
   type PaymentMode,
 } from '../types/expense';
+import { resolveSubCategoriesForCategory } from '../utils/categories';
 import type { CloudMember } from '../utils/cloudSync';
 import {
   computeHomeSpendSummary,
   formatDateDDMMYYYY,
+  formatDateTime12Hour,
   formatEntryDateTime12Hour,
   formatINR,
   getDefaultCycleStartDate,
@@ -63,9 +63,11 @@ interface LedgerModuleProps {
   members: CloudMember[];
   currentUserUid: string;
   currentUserName: string;
+  lastBackupAt: string;
   categories: ExpenseCategory[];
   customSubs: CustomSubCategoryMap;
   isDark: boolean;
+  onOpenMenu: () => void;
   onUpdateExpense: (updated: ExpenseRecord) => void;
   onDeleteExpense: (id: string) => void;
   onRequestDeleteExpense: (record: ExpenseRecord, reason: string) => void;
@@ -135,9 +137,11 @@ export function LedgerModule({
   members,
   currentUserUid,
   currentUserName,
+  lastBackupAt,
   categories,
   customSubs,
   isDark,
+  onOpenMenu,
   onUpdateExpense,
   onDeleteExpense,
   onRequestDeleteExpense,
@@ -332,19 +336,38 @@ export function LedgerModule({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-m3-bg">
       {/* Nidhi Ledger Header */}
-      <header className="shrink-0 px-4 pt-3.5 pb-3 border-b border-m3-outline-variant/45 bg-m3-bg space-y-2.5">
+      <header className="shrink-0 px-4 pt-3 pb-3 border-b border-m3-outline-variant/45 bg-m3-bg space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="font-display text-xl font-extrabold tracking-tight text-m3-on-surface">
-              Nidhi
-            </h1>
-            <p className="text-xs text-m3-on-surface-variant">
-              {isAdmin ? 'Admin' : 'Contributor'} · {expenses.length}{' '}
-              {expenses.length === 1 ? 'entry' : 'entries'} tracked
-            </p>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                onOpenMenu();
+              }}
+              aria-label="Open navigation menu"
+              className="min-h-[44px] min-w-[44px] -ml-2 rounded-full flex items-center justify-center text-m3-on-surface hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" strokeWidth={2.2} />
+            </button>
+
+            <img
+              src="/assets/aistudio/image_b4b9a794.png"
+              alt="Nidhi logo"
+              className="w-9 h-9 rounded-xl object-cover shadow-xs ring-1 ring-m3-primary/20 shrink-0"
+            />
+
+            <div className="min-w-0">
+              <h1 className="font-display text-lg font-extrabold tracking-tight text-m3-on-surface leading-tight">
+                Nidhi
+              </h1>
+              <p className="text-xs font-medium text-m3-on-surface-variant truncate">
+                {currentUserName}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {settings.googleSheetUrl && (
               <a
                 href={settings.googleSheetUrl}
@@ -352,7 +375,7 @@ export function LedgerModule({
                 rel="noopener noreferrer"
                 aria-label="Open linked Google Sheet backup"
                 title="Open Google Sheet backup"
-                className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-m3-primary hover:bg-m3-surface-high active:scale-95 transition-all"
+                className="min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-m3-secondary hover:bg-m3-surface-high active:scale-95 transition-all"
               >
                 <ExternalLink className="w-[18px] h-[18px]" strokeWidth={2.2} />
               </a>
@@ -371,11 +394,11 @@ export function LedgerModule({
                     : 'Delete request notifications'
                 }
                 title="Delete requests"
-                className="relative min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
+                className="relative min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
               >
                 <Bell className="w-5 h-5" strokeWidth={2} />
                 {pendingDeleteCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-m3-error text-white dark:text-[#410E0B] text-[10px] font-bold leading-4 text-center tabular-nums">
+                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-m3-error text-white dark:text-[#410E0B] text-[10px] font-bold leading-4 text-center tabular-nums">
                     {pendingDeleteCount > 9 ? '9+' : pendingDeleteCount}
                   </span>
                 )}
@@ -391,9 +414,9 @@ export function LedgerModule({
                 }}
                 aria-label="Export ledger to CSV"
                 title="Export CSV"
-                className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
+                className="min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
               >
-                <Download className="w-5 h-5" strokeWidth={2} />
+                <Download className="w-[18px] h-[18px]" strokeWidth={2} />
               </button>
             )}
 
@@ -401,16 +424,39 @@ export function LedgerModule({
               type="button"
               onClick={() => {
                 triggerHaptic('selection');
-                onOpenSettings();
+                onStartNewEntry();
               }}
-              aria-label="Open settings"
-              title="Settings"
-              className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
+              aria-label="Add new expense"
+              className="h-10 px-3.5 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
             >
-              <Settings className="w-5 h-5" strokeWidth={2} />
+              <Plus className="w-4 h-4" strokeWidth={2.5} />
+              <span>Add</span>
             </button>
           </div>
         </div>
+
+        {/* Last Backup Date & Time Strip */}
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('selection');
+            onOpenSettings();
+          }}
+          className="w-full flex items-center justify-between gap-2 text-left text-[11px] text-m3-on-surface-variant hover:text-m3-on-surface transition-colors cursor-pointer pl-0.5"
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <Clock className="w-3.5 h-3.5 text-m3-secondary shrink-0" strokeWidth={2.2} />
+            <span className="truncate tabular-nums">
+              Last backup:{' '}
+              <strong className="font-semibold text-m3-on-surface">
+                {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
+              </strong>
+            </span>
+          </span>
+          <span className="text-[10px] font-display font-bold text-m3-primary shrink-0">
+            Backup
+          </span>
+        </button>
 
         {/* Pinned Search Bar */}
         <div className="relative">
@@ -1139,14 +1185,13 @@ function EditExpenseModal({
   const [note, setNote] = useState(record.note);
 
   const categoryOptions = useMemo(
-    () => Array.from(new Set([...CATEGORIES, ...categories, record.category].filter(Boolean))),
+    () => Array.from(new Set([...categories, record.category].filter(Boolean))),
     [categories, record.category]
   );
 
   const subOptions = useMemo(() => {
-    const base = SUB_CATEGORIES[category] || [];
-    const custom = customSubs[category] || [];
-    const merged = Array.from(new Set([...base, ...custom, subCategory].filter(Boolean)));
+    const resolved = resolveSubCategoriesForCategory(category, customSubs);
+    const merged = Array.from(new Set([...resolved, subCategory].filter(Boolean)));
     return merged.length > 0 ? merged : ['General'];
   }, [category, customSubs, subCategory]);
 
@@ -1245,9 +1290,8 @@ function EditExpenseModal({
                 onChange={(e) => {
                   const nextCat = e.target.value as ExpenseCategory;
                   setCategory(nextCat);
-                  setSubCategory(
-                    SUB_CATEGORIES[nextCat]?.[0] || customSubs[nextCat]?.[0] || 'General'
-                  );
+                  const nextSubs = resolveSubCategoriesForCategory(nextCat, customSubs);
+                  setSubCategory(nextSubs[0] || 'General');
                 }}
                 className="w-full h-11 px-3 rounded-2xl bg-m3-surface border border-m3-outline-variant/70 text-sm text-m3-on-surface focus:outline-none focus:border-m3-primary"
               >

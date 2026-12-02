@@ -14,7 +14,7 @@ export type PaymentMode = 'UPI' | 'Cash' | 'Credit Card' | 'Debit / Bank';
 
 export type WizardStep = 1 | 2 | 3 | 4 | 5 | 6;
 
-export type AppModule = 'entry' | 'ledger';
+export type AppModule = 'entry' | 'ledger' | 'investments';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -87,7 +87,11 @@ export type ActivityActionType =
   | 'recurring_toggled'
   | 'recurring_deleted'
   | 'custom_category_added'
+  | 'category_updated'
+  | 'category_deleted'
   | 'custom_subcategory_added'
+  | 'subcategory_updated'
+  | 'subcategory_deleted'
   | 'home_switched'
   | 'module_switched'
   | 'filter_changed'
@@ -138,6 +142,9 @@ export interface WizardDraft {
   paymentMode: PaymentMode;
   date: string; // YYYY-MM-DD
   note: string;
+  isRecurring: boolean;
+  recurringDayOfMonth: number;
+  recurringTitle: string;
 }
 
 export const DEFAULT_HOMES: HomeConfig[] = [
