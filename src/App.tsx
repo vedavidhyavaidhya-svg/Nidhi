@@ -90,6 +90,8 @@ import {
   getCachedGoogleAccessToken,
   googleSignInForSheets,
   googleSignOut,
+  isAutoSheetBackupEnabled,
+  setAutoSheetBackupEnabled,
   signInWithGoogleApp,
   verifyLinkedSpreadsheet,
   type LinkedSpreadsheetInfo,
@@ -235,6 +237,12 @@ export default function App() {
   const [recurringModalOpen, setRecurringModalOpen] = useState(false);
   const [deleteRequestsOpen, setDeleteRequestsOpen] = useState(false);
   const [lastLocalBackupAt, setLastLocalBackupAt] = useState<string>(() => loadLastLocalBackupAt());
+  const [lastCloudBackupAt, setLastCloudBackupAt] = useState<string>('');
+  const [autoSheetBackupEnabled, setAutoSheetBackupEnabledState] = useState<boolean>(false);
+  const [isAutoBackingUpSheet, setIsAutoBackingUpSheet] = useState<boolean>(false);
+  const autoSheetTimerRef = useRef<number | null>(null);
+  const lastAutoSheetSignatureRef = useRef<string>('');
+  const autoSheetBackupInFlightRef = useRef<boolean>(false);
 
   // 4-Digit PIN App Lock state (per-user device protection)
   const [pinScreenMode, setPinScreenMode] = useState<'none' | PinScreenMode>('none');
@@ -443,13 +451,14 @@ export default function App() {
   }, [googleUser, settings.activeLogger]);
 
   const lastBackupAt = useMemo(() => {
-    const sheetTs = settings.lastSheetBackupAt || '';
-    const localTs = lastLocalBackupAt || '';
-    if (sheetTs && localTs) {
-      return sheetTs >= localTs ? sheetTs : localTs;
-    }
-    return sheetTs || localTs || '';
-  }, [settings.lastSheetBackupAt, lastLocalBackupAt]);
+    const candidates = [
+      lastCloudBackupAt || '',
+      settings.lastSheetBackupAt || '',
+      lastLocalBackupAt || '',
+    ].filter(Boolean);
+    if (candidates.length === 0) return '';
+    return candidates.reduce((latest, cur) => (cur >= latest ? cur : latest));
+  }, [lastCloudBackupAt, settings.lastSheetBackupAt, lastLocalBackupAt]);
 
   const pendingDeleteCount = useMemo(
     () => deleteRequests.filter((r) => r.status === 'pending').length,
@@ -533,6 +542,7 @@ export default function App() {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (advanceTimerRef.current) window.clearTimeout(advanceTimerRef.current);
+      if (autoSheetTimerRef.current) window.clearTimeout(autoSheetTimerRef.current);
     };
   }, []);
 
@@ -658,6 +668,7 @@ export default function App() {
 
         const lockCfg = loadAppLockConfig(user.uid);
         setAppLockConfig(lockCfg);
+        setAutoSheetBackupEnabledState(isAutoSheetBackupEnabled(user.uid));
         if (!lockCfg) {
           setPinScreenMode('setup');
         } else if (lockCfg.enabled) {
@@ -788,6 +799,7 @@ export default function App() {
           googleSheetTitle: ws.googleSheetTitle,
           lastSheetBackupAt: ws.lastSheetBackupAt,
         }));
+        setLastCloudBackupAt(new Date().toISOString());
         setCloudReady(true);
 
         if (isBootstrapAdmin && ws.memberUids.length > 0) {
@@ -812,6 +824,7 @@ export default function App() {
       (list, docMemberMap, meta) => {
         expenseMemberMapRef.current = docMemberMap;
         setExpenses(list);
+        setLastCloudBackupAt(new Date().toISOString());
 
         const newestCreatedAt =
           list.reduce(
@@ -2203,7 +2216,10 @@ export default function App() {
     setIsSigningInApp(true);
     setAuthError(null);
     try {
-      await signInWithGoogleApp();
+      const { accessToken } = await signInWithGoogleApp();
+      if (accessToken) {
+        setHasGoogleToken(true);
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -2338,11 +2354,120 @@ export default function App() {
     showToast(`Removed ${member.displayName}`);
   };
 
-  // Google Sheets OAuth & Backup handlers (Admin)
+  // Google Sheets OAuth & Automated Backup handlers (Admin)
+  const runSilentAutoSheetBackup = useCallback(async () => {
+    if (autoSheetBackupInFlightRef.current) return;
+    const token = getCachedGoogleAccessToken();
+    const sheetId = settingsRef.current.googleSheetId;
+    if (!token || !sheetId) {
+      if (!token) setHasGoogleToken(false);
+      return;
+    }
+    autoSheetBackupInFlightRef.current = true;
+    setIsAutoBackingUpSheet(true);
+    try {
+      const info = await backupNidhiToGoogleSheet(token, sheetId, {
+        settings: settingsRef.current,
+        expenses: expensesRef.current,
+        logs: activityLogsRef.current,
+      });
+      const nowIso = new Date().toISOString();
+      setSettings((prev) => ({
+        ...prev,
+        googleSheetTitle: info.title,
+        googleSheetUrl: info.spreadsheetUrl,
+        lastSheetBackupAt: nowIso,
+      }));
+      void cloudUpdateLedgerConfig({
+        googleSheetTitle: info.title,
+        googleSheetUrl: info.spreadsheetUrl,
+        lastSheetBackupAt: nowIso,
+      }).catch(() => {});
+    } catch (err) {
+      console.error('Automatic Google Sheets backup failed:', err);
+      if (!getCachedGoogleAccessToken()) {
+        setHasGoogleToken(false);
+      }
+    } finally {
+      autoSheetBackupInFlightRef.current = false;
+      setIsAutoBackingUpSheet(false);
+    }
+  }, []);
+
+  const handleToggleAutoSheetBackup = useCallback(
+    (enabled: boolean) => {
+      if (!googleUser) return;
+      setAutoSheetBackupEnabled(googleUser.uid, enabled);
+      setAutoSheetBackupEnabledState(enabled);
+      if (enabled) {
+        lastAutoSheetSignatureRef.current = '';
+        if (getCachedGoogleAccessToken() && settingsRef.current.googleSheetId) {
+          void runSilentAutoSheetBackup();
+        }
+        showToast('Automatic Google Sheets backup enabled');
+      } else {
+        showToast('Automatic Google Sheets backup paused');
+      }
+    },
+    [googleUser, runSilentAutoSheetBackup, showToast]
+  );
+
+  // Automatic debounced Google Sheets backup whenever data changes while connected
+  const sheetBackupDataSignature = useMemo(() => {
+    const expSig = expenses
+      .map((e) => `${e.id}:${e.amount}:${e.category}:${e.subCategory}:${e.home}:${e.date}:${e.note}`)
+      .join('|');
+    const homesSig = settings.homes.map((h) => `${h.id}:${h.name}`).join('|');
+    const recSig = (settings.recurringExpenses || [])
+      .map((r) => `${r.id}:${r.amount}:${r.enabled}:${r.dayOfMonth}:${r.category}:${r.subCategory}`)
+      .join('|');
+    return `${expSig}::${homesSig}::${recSig}`;
+  }, [expenses, settings.homes, settings.recurringExpenses]);
+
+  useEffect(() => {
+    if (
+      authStatus !== 'authorized' ||
+      !cloudReady ||
+      settings.activeRole !== 'admin' ||
+      !autoSheetBackupEnabled ||
+      !settings.googleSheetId ||
+      !hasGoogleToken
+    ) {
+      return;
+    }
+
+    if (lastAutoSheetSignatureRef.current === sheetBackupDataSignature) {
+      return;
+    }
+
+    if (autoSheetTimerRef.current) {
+      window.clearTimeout(autoSheetTimerRef.current);
+    }
+    autoSheetTimerRef.current = window.setTimeout(() => {
+      lastAutoSheetSignatureRef.current = sheetBackupDataSignature;
+      void runSilentAutoSheetBackup();
+    }, 3500);
+
+    return () => {
+      if (autoSheetTimerRef.current) {
+        window.clearTimeout(autoSheetTimerRef.current);
+      }
+    };
+  }, [
+    authStatus,
+    cloudReady,
+    settings.activeRole,
+    settings.googleSheetId,
+    autoSheetBackupEnabled,
+    hasGoogleToken,
+    sheetBackupDataSignature,
+    runSilentAutoSheetBackup,
+  ]);
+
   const handleGoogleSignInForSheets = async () => {
     setIsSigningInSheets(true);
     try {
-      const { user } = await googleSignInForSheets();
+      const { user } = await googleSignInForSheets(googleUser?.email);
       setGoogleUser(user);
       setHasGoogleToken(true);
       appendLog(
@@ -2350,7 +2475,12 @@ export default function App() {
         'Authorized Google Sheets backup access',
         user.email || user.displayName || 'Google user'
       );
-      showToast('Google Sheets access enabled');
+      if (settingsRef.current.googleSheetId && autoSheetBackupEnabled) {
+        lastAutoSheetSignatureRef.current = '';
+        showToast('Google Sheets connected · Auto-syncing backup');
+      } else {
+        showToast('Google Sheets connected');
+      }
     } finally {
       setIsSigningInSheets(false);
     }
@@ -2719,7 +2849,6 @@ export default function App() {
             onDeleteExpense={handleDeleteExpense}
             onRequestDeleteExpense={handleRequestDeleteExpense}
             onOpenDeleteRequests={() => setDeleteRequestsOpen(true)}
-            onExportCSV={handleExportCSV}
             onStartNewEntry={handleLogAnother}
             onLogAction={(action, title, details) => appendLog(action, title, details)}
           />
@@ -2782,6 +2911,9 @@ export default function App() {
           customCategories={customCategories}
           customSubs={customSubs}
           lastBackupAt={lastBackupAt}
+          lastCloudBackupAt={lastCloudBackupAt}
+          autoSheetBackupEnabled={autoSheetBackupEnabled}
+          isAutoBackingUpSheet={isAutoBackingUpSheet}
           expenseCount={expenses.length}
           logCount={activityLogs.length}
           googleUser={googleUser}
@@ -2822,6 +2954,7 @@ export default function App() {
           onApplyCategoryCatalog={handleApplyCategoryCatalog}
           onGoogleSignInForSheets={handleGoogleSignInForSheets}
           onSignOutApp={handleAppSignOut}
+          onToggleAutoSheetBackup={handleToggleAutoSheetBackup}
           onInviteContributor={handleInviteContributor}
           onRevokeInvite={handleRevokeInvite}
           onRemoveMember={handleRemoveMember}

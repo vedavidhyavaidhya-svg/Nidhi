@@ -24,10 +24,13 @@ interface GoogleSheetsBackupSectionProps {
   sheetUrl: string;
   sheetTitle: string;
   lastBackupAt: string;
+  autoBackupEnabled: boolean;
+  isAutoBackingUp: boolean;
   expenseCount: number;
   logCount: number;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onToggleAutoBackup: (enabled: boolean) => void;
   onCreateNewSheet: () => Promise<LinkedSpreadsheetInfo | null>;
   onLinkExistingSheet: (spreadsheetId: string) => Promise<LinkedSpreadsheetInfo | null>;
   onUnlinkSheet: () => void;
@@ -42,9 +45,12 @@ export function GoogleSheetsBackupSection({
   sheetUrl,
   sheetTitle,
   lastBackupAt,
+  autoBackupEnabled,
+  isAutoBackingUp,
   expenseCount,
   logCount,
   onSignIn,
+  onToggleAutoBackup,
   onCreateNewSheet,
   onLinkExistingSheet,
   onUnlinkSheet,
@@ -54,6 +60,7 @@ export function GoogleSheetsBackupSection({
   const [showLinkInput, setShowLinkInput] = useState(false);
   const [busyAction, setBusyAction] = useState<'create' | 'link' | 'backup' | null>(null);
   const [confirmBackupOpen, setConfirmBackupOpen] = useState(false);
+  const [confirmEnableAutoOpen, setConfirmEnableAutoOpen] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
 
@@ -190,7 +197,7 @@ export function GoogleSheetsBackupSection({
             {hasAccessToken && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || isAutoBackingUp}
                 onClick={() => {
                   triggerHaptic('selection');
                   setStatusError(null);
@@ -199,14 +206,58 @@ export function GoogleSheetsBackupSection({
                 }}
                 className="flex-1 min-h-[40px] px-3 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 cursor-pointer"
               >
-                {busyAction === 'backup' ? (
+                {busyAction === 'backup' || isAutoBackingUp ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>{busyAction === 'backup' ? 'Backing up…' : 'Back up now'}</span>
+                <span>
+                  {busyAction === 'backup' || isAutoBackingUp ? 'Syncing…' : 'Back up now'}
+                </span>
               </button>
             )}
+          </div>
+
+          {/* Automatic Google Sheets Sync Toggle */}
+          <div className="pt-2 border-t border-m3-outline-variant/35 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-display text-xs font-bold text-m3-on-surface">
+                Auto-backup to Google Sheet
+              </div>
+              <div className="text-[11px] text-m3-on-surface-variant leading-snug">
+                {autoBackupEnabled
+                  ? isAutoBackingUp
+                    ? 'Syncing latest changes automatically…'
+                    : hasAccessToken
+                      ? 'Automatically syncs whenever entries or settings change.'
+                      : 'Paused after restart — tap below to resume auto-sync.'
+                  : 'Automatically keep this sheet updated on every change.'}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoBackupEnabled}
+              aria-label="Toggle automatic Google Sheets backup"
+              onClick={() => {
+                triggerHaptic('selection');
+                setStatusError(null);
+                setStatusSuccess(null);
+                if (autoBackupEnabled) {
+                  onToggleAutoBackup(false);
+                } else {
+                  setConfirmEnableAutoOpen(true);
+                }
+              }}
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center cursor-pointer ${
+                autoBackupEnabled
+                  ? 'bg-m3-primary justify-end'
+                  : 'bg-m3-surface-highest justify-start'
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-white dark:bg-m3-on-primary shadow-sm block" />
+            </button>
           </div>
         </div>
       )}
@@ -216,8 +267,8 @@ export function GoogleSheetsBackupSection({
         <div className="p-3.5 rounded-2xl bg-m3-surface border border-m3-outline-variant/60 space-y-2.5">
           <p className="text-xs text-m3-on-surface-variant leading-relaxed">
             {sheetId
-              ? 'Sign in with Google to sync your latest Nidhi ledger and activity logs to your linked Google Sheet.'
-              : 'Connect your Google account to create or link a Google Sheet for Nidhi backups.'}
+              ? 'Reconnect once for this session to resume automatic Google Sheets backups (your Nidhi Cloud backup stays automatic at all times).'
+              : 'Connect your Google account to create or link a Google Sheet for automated backups.'}
           </p>
 
           <button
@@ -415,6 +466,65 @@ export function GoogleSheetsBackupSection({
                 className="flex-1 h-11 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold cursor-pointer"
               >
                 Confirm backup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Mandatory Explicit Confirmation Dialog before enabling automated Google Sheet updates */}
+      {confirmEnableAutoOpen && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="confirm-auto-sheet-backup-title"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => setConfirmEnableAutoOpen(false)}
+        >
+          <div
+            className="w-full max-w-[360px] rounded-[28px] bg-m3-surface border border-m3-outline-variant/65 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3
+                id="confirm-auto-sheet-backup-title"
+                className="font-display text-base font-extrabold text-m3-on-surface"
+              >
+                Enable automatic Google Sheets backup?
+              </h3>
+              <p className="text-xs text-m3-on-surface-variant leading-relaxed">
+                Whenever expenses, categories, or settings change, Nidhi will automatically update the{' '}
+                <span className="font-semibold text-m3-on-surface">Ledger</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Activity Logs</span>, and{' '}
+                <span className="font-semibold text-m3-on-surface">Recurring &amp; Homes</span> tabs in{' '}
+                <span className="font-semibold text-m3-on-surface">
+                  &ldquo;{sheetTitle || 'Nidhi Backup Sheet'}&rdquo;
+                </span>
+                .
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setConfirmEnableAutoOpen(false);
+                }}
+                className="flex-1 h-11 rounded-full bg-m3-surface-container text-m3-on-surface font-display text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('saveSuccess');
+                  setConfirmEnableAutoOpen(false);
+                  onToggleAutoBackup(true);
+                  setStatusSuccess('Automatic Google Sheets backup enabled.');
+                }}
+                className="flex-1 h-11 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold cursor-pointer"
+              >
+                Enable auto-backup
               </button>
             </div>
           </div>

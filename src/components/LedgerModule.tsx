@@ -4,8 +4,6 @@ import {
   Building2,
   CalendarRange,
   Clock,
-  Download,
-  ExternalLink,
   Fuel,
   HeartHandshake,
   Home,
@@ -70,7 +68,6 @@ interface LedgerModuleProps {
   onDeleteExpense: (id: string) => void;
   onRequestDeleteExpense: (record: ExpenseRecord, reason: string) => void;
   onOpenDeleteRequests: () => void;
-  onExportCSV: () => void;
   onStartNewEntry: () => void;
   onLogAction: (action: ActivityActionType, title: string, details: string) => void;
 }
@@ -142,7 +139,6 @@ export function LedgerModule({
   onDeleteExpense,
   onRequestDeleteExpense,
   onOpenDeleteRequests,
-  onExportCSV,
   onStartNewEntry,
   onLogAction,
 }: LedgerModuleProps) {
@@ -369,19 +365,6 @@ export function LedgerModule({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {settings.googleSheetUrl && (
-              <a
-                href={settings.googleSheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Open linked Google Sheet backup"
-                title="Open Google Sheet backup"
-                className="min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-m3-secondary hover:bg-m3-surface-high active:scale-95 transition-all"
-              >
-                <ExternalLink className="w-[18px] h-[18px]" strokeWidth={2.2} />
-              </a>
-            )}
-
             {isAdmin && (
               <button
                 type="button"
@@ -403,21 +386,6 @@ export function LedgerModule({
                     {pendingDeleteCount > 9 ? '9+' : pendingDeleteCount}
                   </span>
                 )}
-              </button>
-            )}
-
-            {expenses.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  onExportCSV();
-                }}
-                aria-label="Export ledger to CSV"
-                title="Export CSV"
-                className="min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"
-              >
-                <Download className="w-[18px] h-[18px]" strokeWidth={2} />
               </button>
             )}
 

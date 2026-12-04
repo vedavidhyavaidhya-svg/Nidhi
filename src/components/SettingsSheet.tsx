@@ -69,6 +69,9 @@ interface SettingsSheetProps {
   customCategories: string[];
   customSubs: CustomSubCategoryMap;
   lastBackupAt: string;
+  lastCloudBackupAt: string;
+  autoSheetBackupEnabled: boolean;
+  isAutoBackingUpSheet: boolean;
   expenseCount: number;
   logCount: number;
   googleUser: User;
@@ -92,6 +95,7 @@ interface SettingsSheetProps {
   onApplyCategoryCatalog: (categoryUpdate: CategoryCatalogUpdatePayload) => void;
   onGoogleSignInForSheets: () => Promise<void>;
   onSignOutApp: () => Promise<void>;
+  onToggleAutoSheetBackup: (enabled: boolean) => void;
   onInviteContributor: (email: string) => Promise<void>;
   onRevokeInvite: (inviteId: string) => Promise<void>;
   onRemoveMember: (member: CloudMember) => Promise<void>;
@@ -124,6 +128,9 @@ export function SettingsSheet({
   customCategories,
   customSubs,
   lastBackupAt,
+  lastCloudBackupAt,
+  autoSheetBackupEnabled,
+  isAutoBackingUpSheet,
   expenseCount,
   logCount,
   googleUser,
@@ -143,6 +150,7 @@ export function SettingsSheet({
   onApplyCategoryCatalog,
   onGoogleSignInForSheets,
   onSignOutApp,
+  onToggleAutoSheetBackup,
   onInviteContributor,
   onRevokeInvite,
   onRemoveMember,
@@ -870,10 +878,13 @@ export function SettingsSheet({
                 sheetUrl={settings.googleSheetUrl}
                 sheetTitle={settings.googleSheetTitle}
                 lastBackupAt={settings.lastSheetBackupAt}
+                autoBackupEnabled={autoSheetBackupEnabled}
+                isAutoBackingUp={isAutoBackingUpSheet}
                 expenseCount={expenseCount}
                 logCount={logCount}
                 onSignIn={onGoogleSignInForSheets}
                 onSignOut={onSignOutApp}
+                onToggleAutoBackup={onToggleAutoSheetBackup}
                 onCreateNewSheet={onCreateGoogleSheet}
                 onLinkExistingSheet={onLinkGoogleSheet}
                 onUnlinkSheet={onUnlinkGoogleSheet}
@@ -892,14 +903,29 @@ export function SettingsSheet({
               Exports &amp; backup files
             </span>
 
-            <div className="px-3.5 py-2.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/50 flex items-center gap-2.5">
-              <Clock className="w-4 h-4 text-m3-secondary shrink-0" strokeWidth={2.2} />
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-display font-bold text-m3-on-surface-variant">
-                  Last backup
+            <div className="px-3.5 py-2.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/50 space-y-1.5">
+              <div className="flex items-center gap-2.5">
+                <Cloud className="w-4 h-4 text-m3-primary shrink-0" strokeWidth={2.2} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-display font-bold text-m3-on-surface-variant">
+                    Automatic cloud backup
+                  </div>
+                  <div className="text-xs font-semibold text-m3-on-surface tabular-nums truncate">
+                    {lastCloudBackupAt
+                      ? `Active · Synced ${formatDateTime12Hour(lastCloudBackupAt)}`
+                      : 'Active · Real-time cloud sync'}
+                  </div>
                 </div>
-                <div className="text-xs font-semibold text-m3-on-surface tabular-nums truncate">
-                  {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
+              </div>
+              <div className="pt-1.5 border-t border-m3-outline-variant/35 flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-m3-secondary shrink-0" strokeWidth={2.2} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-display font-bold text-m3-on-surface-variant">
+                    Last backup
+                  </div>
+                  <div className="text-xs font-semibold text-m3-on-surface tabular-nums truncate">
+                    {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
+                  </div>
                 </div>
               </div>
             </div>

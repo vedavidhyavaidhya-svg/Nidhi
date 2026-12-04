@@ -11,18 +11,37 @@ import { formatOrdinalDay } from './recurring';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
 
+const AUTO_SHEET_BACKUP_KEY_PREFIX = 'nidhi_auto_sheet_backup_v1_';
+const TOKEN_TTL_MS = 50 * 60 * 1000; // Refresh/expire proactively before Google's 60m access token lifetime
+
 const appAuthProvider = new GoogleAuthProvider();
 appAuthProvider.setCustomParameters({ prompt: 'select_account' });
-
-const sheetsProvider = new GoogleAuthProvider();
-sheetsProvider.setCustomParameters({ prompt: 'select_account' });
 for (const scope of SCOPES) {
-  sheetsProvider.addScope(scope);
+  appAuthProvider.addScope(scope);
 }
 
 // Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt = 0;
+
+export function isAutoSheetBackupEnabled(uid: string): boolean {
+  if (!uid) return false;
+  try {
+    return window.localStorage.getItem(`${AUTO_SHEET_BACKUP_KEY_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setAutoSheetBackupEnabled(uid: string, enabled: boolean): void {
+  if (!uid) return;
+  try {
+    window.localStorage.setItem(`${AUTO_SHEET_BACKUP_KEY_PREFIX}${uid}`, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
@@ -30,38 +49,57 @@ export function initGoogleAuth(
 ): () => void {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+      const token = getCachedGoogleAccessToken();
+      if (token) {
+        onAuthSuccess?.(user, token);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
+        cachedTokenExpiresAt = 0;
         onAuthFailure?.(user);
       }
     } else {
       cachedAccessToken = null;
+      cachedTokenExpiresAt = 0;
       onAuthFailure?.(null);
     }
   });
 }
 
-export async function signInWithGoogleApp(): Promise<User> {
+export async function signInWithGoogleApp(): Promise<{ user: User; accessToken: string | null }> {
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, appAuthProvider);
-    return result.user;
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+      cachedTokenExpiresAt = Date.now() + TOKEN_TTL_MS;
+    }
+    return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
   }
 }
 
-export async function googleSignInForSheets(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignInForSheets(
+  loginHintEmail?: string | null
+): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, sheetsProvider);
+    const provider = new GoogleAuthProvider();
+    for (const scope of SCOPES) {
+      provider.addScope(scope);
+    }
+    // Use login_hint so Google skips the account chooser for already signed-in users
+    if (loginHintEmail && loginHintEmail.trim()) {
+      provider.setCustomParameters({ login_hint: loginHintEmail.trim() });
+    }
+    const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Could not obtain Google Sheets access token. Please try signing in again.');
+      throw new Error('Could not obtain Google Sheets access token. Please try again.');
     }
     cachedAccessToken = credential.accessToken;
+    cachedTokenExpiresAt = Date.now() + TOKEN_TTL_MS;
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
@@ -69,11 +107,23 @@ export async function googleSignInForSheets(): Promise<{ user: User; accessToken
 }
 
 export function getCachedGoogleAccessToken(): string | null {
+  if (!cachedAccessToken) return null;
+  if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+    return null;
+  }
   return cachedAccessToken;
+}
+
+export function clearCachedGoogleAccessToken(): void {
+  cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
 }
 
 export async function googleSignOut(): Promise<void> {
   cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
   await auth.signOut();
 }
 
@@ -105,15 +155,16 @@ export interface LinkedSpreadsheetInfo {
 }
 
 async function parseSheetsError(res: Response, fallback: string): Promise<string> {
+  if (res.status === 401) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+    return 'Google Sheets session expired. Reconnect in Settings to resume syncing.';
+  }
   try {
     const body = (await res.json()) as { error?: { message?: string } };
     if (body?.error?.message) return body.error.message;
   } catch {
     // Ignore parse error
-  }
-  if (res.status === 401) {
-    cachedAccessToken = null;
-    return 'Google session expired. Please sign in with Google again.';
   }
   if (res.status === 403) {
     return 'Permission denied. Check that your Google account has edit access to this sheet.';
