@@ -6,6 +6,7 @@ import { AdminDeleteRequestsModal } from './components/AdminDeleteRequestsModal'
 import { InvestmentsModule } from './components/InvestmentsModule';
 import { LedgerModule } from './components/LedgerModule';
 import { LoginScreen } from './components/LoginScreen';
+import { MandatoryUpdateModal } from './components/MandatoryUpdateModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PinLockScreen, type PinScreenMode } from './components/PinLockScreen';
 import { RecurringBillsModal } from './components/RecurringBillsModal';
@@ -107,6 +108,12 @@ import {
   setLastSeenExpenseTimestamp,
   type SystemNotificationPermission,
 } from './utils/notifications';
+import {
+  applyPwaUpdate,
+  getPwaUpdateState,
+  subscribeToPwaUpdate,
+  type PwaUpdateState,
+} from './utils/pwaUpdates';
 import { formatOrdinalDay, generateDueRecurringExpenses, getMonthKey } from './utils/recurring';
 import {
   createActivityLogEntry,
@@ -245,6 +252,158 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; undoRecord?: ExpenseRecord } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
+
+  // Mandatory in-app PWA update state
+  const [pwaUpdate, setPwaUpdate] = useState<PwaUpdateState>(() => getPwaUpdateState());
+
+  useEffect(() => {
+    return subscribeToPwaUpdate(setPwaUpdate);
+  }, []);
+
+  // Browser / Android PWA Back-navigation guard so pressing Back inside +Add or modals returns within Nidhi instead of exiting the app
+  const isAtRootView =
+    activeModule === 'ledger' &&
+    !drawerOpen &&
+    !settingsOpen &&
+    !recurringModalOpen &&
+    !deleteRequestsOpen &&
+    pinScreenMode === 'none';
+
+  const navStateRef = useRef({
+    activeModule,
+    step,
+    savedRecord,
+    drawerOpen,
+    settingsOpen,
+    recurringModalOpen,
+    deleteRequestsOpen,
+    pinScreenMode,
+    updateAvailable: pwaUpdate.updateAvailable,
+  });
+
+  useEffect(() => {
+    navStateRef.current = {
+      activeModule,
+      step,
+      savedRecord,
+      drawerOpen,
+      settingsOpen,
+      recurringModalOpen,
+      deleteRequestsOpen,
+      pinScreenMode,
+      updateAvailable: pwaUpdate.updateAvailable,
+    };
+  }, [
+    activeModule,
+    step,
+    savedRecord,
+    drawerOpen,
+    settingsOpen,
+    recurringModalOpen,
+    deleteRequestsOpen,
+    pinScreenMode,
+    pwaUpdate.updateAvailable,
+  ]);
+
+  const skipNextPopRef = useRef(false);
+
+  useEffect(() => {
+    if (authStatus !== 'authorized') return;
+    const needsGuard = !isAtRootView || pwaUpdate.updateAvailable;
+    const hasGuard = Boolean(window.history.state && window.history.state.nidhiGuard === true);
+
+    if (needsGuard && !hasGuard) {
+      window.history.pushState({ nidhiGuard: true }, '');
+    } else if (!needsGuard && hasGuard) {
+      skipNextPopRef.current = true;
+      window.history.back();
+    }
+  }, [authStatus, isAtRootView, pwaUpdate.updateAvailable]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (skipNextPopRef.current) {
+        skipNextPopRef.current = false;
+        return;
+      }
+
+      const cur = navStateRef.current;
+
+      // Mandatory update modal cannot be dismissed via Back
+      if (cur.updateAvailable) {
+        window.history.pushState({ nidhiGuard: true }, '');
+        return;
+      }
+
+      if (cur.pinScreenMode === 'change' || cur.pinScreenMode === 'verify_disable') {
+        setPinScreenMode('none');
+        if (cur.activeModule !== 'ledger') {
+          window.history.pushState({ nidhiGuard: true }, '');
+        }
+        return;
+      }
+
+      if (cur.settingsOpen) {
+        setPreviewTheme(null);
+        setSettingsOpen(false);
+        setNotifPermission(getSystemNotificationPermission());
+        if (cur.activeModule !== 'ledger') {
+          window.history.pushState({ nidhiGuard: true }, '');
+        }
+        return;
+      }
+
+      if (cur.recurringModalOpen) {
+        setRecurringModalOpen(false);
+        if (cur.activeModule !== 'ledger') {
+          window.history.pushState({ nidhiGuard: true }, '');
+        }
+        return;
+      }
+
+      if (cur.deleteRequestsOpen) {
+        setDeleteRequestsOpen(false);
+        if (cur.activeModule !== 'ledger') {
+          window.history.pushState({ nidhiGuard: true }, '');
+        }
+        return;
+      }
+
+      if (cur.drawerOpen) {
+        setDrawerOpen(false);
+        if (cur.activeModule !== 'ledger') {
+          window.history.pushState({ nidhiGuard: true }, '');
+        }
+        return;
+      }
+
+      if (cur.activeModule === 'entry') {
+        if (cur.savedRecord) {
+          triggerHaptic('stepBack');
+          setSavedRecord(null);
+          setActiveModule('ledger');
+          return;
+        }
+        if (cur.step > 1) {
+          triggerHaptic('stepBack');
+          setStep((cur.step - 1) as WizardStep);
+          window.history.pushState({ nidhiGuard: true }, '');
+          return;
+        }
+        triggerHaptic('stepBack');
+        setActiveModule('ledger');
+        return;
+      }
+
+      if (cur.activeModule === 'investments') {
+        triggerHaptic('stepBack');
+        setActiveModule('ledger');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const settingsRef = useRef(settings);
   const expensesRef = useRef(expenses);
@@ -914,17 +1073,13 @@ export default function App() {
     [draft.home, expenses, activeDraftForMath]
   );
 
-  const step4HomeSummaries = useMemo(() => {
+  const step1HomeSummaries = useMemo(() => {
     const map: Record<string, HomeSpendSummary> = {};
     for (const h of settings.homes) {
-      map[h.name] = computeHomeSpendSummary(
-        h.name,
-        expenses,
-        numericAmount > 0 ? { amount: numericAmount, home: h.name, date: draft.date } : undefined
-      );
+      map[h.name] = computeHomeSpendSummary(h.name, expenses);
     }
     return map;
-  }, [expenses, settings.homes, numericAmount, draft.date]);
+  }, [expenses, settings.homes]);
 
   const handleKeypadPress = useCallback((key: string) => {
     triggerHaptic('keypad');
@@ -987,11 +1142,12 @@ export default function App() {
       authStatus !== 'authorized' ||
       pinScreenMode !== 'none' ||
       activeModule !== 'entry' ||
-      step !== 1 ||
+      step !== 2 ||
       drawerOpen ||
       settingsOpen ||
       recurringModalOpen ||
       deleteRequestsOpen ||
+      pwaUpdate.updateAvailable ||
       savedRecord
     ) {
       return;
@@ -1013,7 +1169,7 @@ export default function App() {
         handleClearAmount();
       } else if (e.key === 'Enter' && numericAmount > 0) {
         e.preventDefault();
-        advanceToStep(2);
+        advanceToStep(3);
       }
     };
 
@@ -1028,6 +1184,7 @@ export default function App() {
     settingsOpen,
     recurringModalOpen,
     deleteRequestsOpen,
+    pwaUpdate.updateAvailable,
     savedRecord,
     numericAmount,
     handleKeypadPress,
@@ -1055,12 +1212,12 @@ export default function App() {
         subCategory: stillValid ? prev.subCategory : '',
       };
     });
-    scheduleStepAdvance(3);
+    scheduleStepAdvance(4);
   };
 
   const handleSelectSubCategory = (subCategory: string) => {
     setDraft((prev) => ({ ...prev, subCategory }));
-    scheduleStepAdvance(4);
+    scheduleStepAdvance(5);
   };
 
   const handleAddCustomCategory = (label: string) => {
@@ -1112,20 +1269,7 @@ export default function App() {
 
   const handleSelectHome = (home: Household) => {
     setDraft((prev) => ({ ...prev, home }));
-    scheduleStepAdvance(5);
-  };
-
-  const handleToggleHomeInHeader = () => {
-    if (settings.homes.length <= 1) return;
-    triggerHaptic('selection');
-    const idx = settings.homes.findIndex((h) => h.name === draft.home);
-    const nextIdx = idx >= 0 ? (idx + 1) % settings.homes.length : 0;
-    const nextHome = settings.homes[nextIdx].name;
-    setDraft((prev) => ({
-      ...prev,
-      home: nextHome,
-    }));
-    appendLog('home_switched', `Switched active home to ${nextHome}`, `${draft.home} → ${nextHome}`);
+    scheduleStepAdvance(2);
   };
 
   const handleJumpToStep = (targetStep: WizardStep) => {
@@ -1321,14 +1465,6 @@ export default function App() {
       `${newRecord.subCategory} · ${newRecord.category} · ${newRecord.home} · ${newRecord.paymentMode}${newRecord.note ? ` · Note: "${newRecord.note}"` : ''} · ${formatEntryDateTime12Hour(newRecord)}`
     );
     triggerHaptic('saveSuccess');
-    void sendSystemNotification(
-      'Nidhi · Expense Recorded',
-      `${newRecord.logger} added ${formatINR(newRecord.amount)} · ${newRecord.subCategory} (${newRecord.home}) · ${formatEntryDateTime12Hour(newRecord)}`,
-      {
-        tag: `nidhi-exp-${newRecord.id}`,
-        url: '/?open=ledger',
-      }
-    );
   };
 
   const handleLogAnother = () => {
@@ -1422,6 +1558,187 @@ export default function App() {
     }
     showToast('Recurring schedules updated');
   };
+
+  const applyCategoryCatalogUpdate = useCallback(
+    (
+      categoryUpdate: CategoryCatalogUpdatePayload,
+      options?: {
+        baseExpenses?: ExpenseRecord[];
+        baseRecurring?: RecurringExpenseRule[];
+        syncConfigNow?: boolean;
+        showFeedbackToast?: boolean;
+      }
+    ): {
+      updatedExpenses: ExpenseRecord[];
+      reconciledRecurring: RecurringExpenseRule[];
+    } => {
+      const baseExpenses = options?.baseExpenses ?? expensesRef.current;
+      const baseRecurring = options?.baseRecurring ?? (settingsRef.current.recurringExpenses || []);
+      let updatedExpenses = baseExpenses;
+      let reconciledRecurring = baseRecurring;
+
+      const { changes } = categoryUpdate;
+      const catRenameMap = new Map(changes.renamedCategories.map((c) => [c.from, c.to]));
+      const subRenameMap = new Map<string, Map<string, string>>();
+      for (const s of changes.renamedSubCategories) {
+        const inner = subRenameMap.get(s.category) ?? new Map<string, string>();
+        inner.set(s.from, s.to);
+        subRenameMap.set(s.category, inner);
+      }
+
+      const categoryCloudUpdates: Array<{
+        id: string;
+        nextCategory: string;
+        nextSubCategory: string;
+      }> = [];
+
+      if (catRenameMap.size > 0 || subRenameMap.size > 0) {
+        updatedExpenses = updatedExpenses.map((e) => {
+          const nextCat = catRenameMap.get(e.category) ?? e.category;
+          const nextSub = subRenameMap.get(nextCat)?.get(e.subCategory) ?? e.subCategory;
+          if (nextCat !== e.category || nextSub !== e.subCategory) {
+            categoryCloudUpdates.push({
+              id: e.id,
+              nextCategory: nextCat,
+              nextSubCategory: nextSub,
+            });
+            return { ...e, category: nextCat, subCategory: nextSub };
+          }
+          return e;
+        });
+
+        reconciledRecurring = reconciledRecurring.map((r) => {
+          const nextCat = catRenameMap.get(r.category) ?? r.category;
+          const nextSub = subRenameMap.get(nextCat)?.get(r.subCategory) ?? r.subCategory;
+          if (nextCat !== r.category || nextSub !== r.subCategory) {
+            return { ...r, category: nextCat, subCategory: nextSub };
+          }
+          return r;
+        });
+
+        if (categoryCloudUpdates.length > 0) {
+          void cloudBatchRenameExpenseCategories(categoryCloudUpdates).catch((err) =>
+            reportCloudError(err, 'Could not sync renamed categories on all entries')
+          );
+        }
+      }
+
+      const nextActiveCategories = resolveActiveCategories(
+        categoryUpdate.customCategories,
+        categoryUpdate.customSubCategories
+      );
+
+      // Keep any in-progress Add Expense wizard draft synchronized with renamed/deleted categories
+      setDraft((prevDraft) => {
+        if (!prevDraft.category) return prevDraft;
+        const renamedCat = catRenameMap.get(prevDraft.category) ?? prevDraft.category;
+        if (!nextActiveCategories.includes(renamedCat)) {
+          return { ...prevDraft, category: null, subCategory: '' };
+        }
+        const renamedSub =
+          subRenameMap.get(renamedCat)?.get(prevDraft.subCategory) ?? prevDraft.subCategory;
+        const validSubs = resolveSubCategoriesForCategory(
+          renamedCat,
+          categoryUpdate.customSubCategories
+        );
+        const nextSub =
+          renamedSub && (validSubs.length === 0 || validSubs.includes(renamedSub))
+            ? renamedSub
+            : '';
+        if (renamedCat === prevDraft.category && nextSub === prevDraft.subCategory) {
+          return prevDraft;
+        }
+        return {
+          ...prevDraft,
+          category: renamedCat,
+          subCategory: nextSub,
+        };
+      });
+
+      setCustomCategories(categoryUpdate.customCategories);
+      setCustomSubs(categoryUpdate.customSubCategories);
+
+      for (const cat of changes.addedCategories) {
+        appendLog('custom_category_added', `Added category "${cat}"`, 'Managed in Settings');
+      }
+      for (const r of changes.renamedCategories) {
+        appendLog('category_updated', `Renamed category "${r.from}"`, `${r.from} → ${r.to}`);
+      }
+      for (const cat of changes.deletedCategories) {
+        appendLog('category_deleted', `Deleted category "${cat}"`, 'Removed from active categories');
+      }
+      for (const s of changes.addedSubCategories) {
+        appendLog(
+          'custom_subcategory_added',
+          `Added sub-category "${s.subCategory}"`,
+          `Category: ${s.category}`
+        );
+      }
+      for (const s of changes.renamedSubCategories) {
+        appendLog(
+          'subcategory_updated',
+          `Renamed sub-category "${s.from}"`,
+          `${s.category}: ${s.from} → ${s.to}`
+        );
+      }
+      for (const s of changes.deletedSubCategories) {
+        appendLog(
+          'subcategory_deleted',
+          `Deleted sub-category "${s.subCategory}"`,
+          `Category: ${s.category}`
+        );
+      }
+
+      if (options?.syncConfigNow) {
+        if (updatedExpenses !== baseExpenses) {
+          setExpenses(updatedExpenses);
+        }
+        if (reconciledRecurring !== baseRecurring) {
+          setSettings((prev) => ({
+            ...prev,
+            recurringExpenses: reconciledRecurring,
+          }));
+        }
+        void cloudUpdateLedgerConfig({
+          customCategories: categoryUpdate.customCategories,
+          customSubCategories: categoryUpdate.customSubCategories,
+          ...(reconciledRecurring !== baseRecurring
+            ? { recurringExpenses: reconciledRecurring }
+            : {}),
+        }).catch((err) => reportCloudError(err, 'Could not sync categories to cloud'));
+      }
+
+      if (options?.showFeedbackToast) {
+        if (changes.addedCategories.length > 0) {
+          showToast(`Added category "${changes.addedCategories[0]}"`);
+        } else if (changes.renamedCategories.length > 0) {
+          showToast(`Renamed category to "${changes.renamedCategories[0].to}"`);
+        } else if (changes.deletedCategories.length > 0) {
+          showToast(`Deleted category "${changes.deletedCategories[0]}"`);
+        } else if (changes.addedSubCategories.length > 0) {
+          showToast(`Added "${changes.addedSubCategories[0].subCategory}"`);
+        } else if (changes.renamedSubCategories.length > 0) {
+          showToast(`Updated sub-category to "${changes.renamedSubCategories[0].to}"`);
+        } else if (changes.deletedSubCategories.length > 0) {
+          showToast(`Removed sub-category "${changes.deletedSubCategories[0].subCategory}"`);
+        }
+      }
+
+      return { updatedExpenses, reconciledRecurring };
+    },
+    [appendLog, reportCloudError, showToast]
+  );
+
+  const handleApplyCategoryCatalog = useCallback(
+    (categoryUpdate: CategoryCatalogUpdatePayload) => {
+      if (settingsRef.current.activeRole !== 'admin' || !categoryUpdate.changes.changed) return;
+      applyCategoryCatalogUpdate(categoryUpdate, {
+        syncConfigNow: true,
+        showFeedbackToast: true,
+      });
+    },
+    [applyCategoryCatalogUpdate]
+  );
 
   const handleSaveSettings = (
     next: AppSettings,
@@ -1580,85 +1897,14 @@ export default function App() {
     }
 
     if (categoryUpdate && categoryUpdate.changes.changed) {
-      const { changes } = categoryUpdate;
-      const catRenameMap = new Map(changes.renamedCategories.map((c) => [c.from, c.to]));
-      const subRenameMap = new Map<string, Map<string, string>>();
-      for (const s of changes.renamedSubCategories) {
-        const inner = subRenameMap.get(s.category) ?? new Map<string, string>();
-        inner.set(s.from, s.to);
-        subRenameMap.set(s.category, inner);
-      }
-
-      const categoryCloudUpdates: Array<{
-        id: string;
-        nextCategory: string;
-        nextSubCategory: string;
-      }> = [];
-
-      if (catRenameMap.size > 0 || subRenameMap.size > 0) {
-        updatedExpenses = updatedExpenses.map((e) => {
-          const nextCat = catRenameMap.get(e.category) ?? e.category;
-          const nextSub = subRenameMap.get(nextCat)?.get(e.subCategory) ?? e.subCategory;
-          if (nextCat !== e.category || nextSub !== e.subCategory) {
-            categoryCloudUpdates.push({
-              id: e.id,
-              nextCategory: nextCat,
-              nextSubCategory: nextSub,
-            });
-            return { ...e, category: nextCat, subCategory: nextSub };
-          }
-          return e;
-        });
-
-        reconciledRecurring = reconciledRecurring.map((r) => {
-          const nextCat = catRenameMap.get(r.category) ?? r.category;
-          const nextSub = subRenameMap.get(nextCat)?.get(r.subCategory) ?? r.subCategory;
-          if (nextCat !== r.category || nextSub !== r.subCategory) {
-            return { ...r, category: nextCat, subCategory: nextSub };
-          }
-          return r;
-        });
-
-        if (categoryCloudUpdates.length > 0) {
-          void cloudBatchRenameExpenseCategories(categoryCloudUpdates).catch((err) =>
-            reportCloudError(err, 'Could not sync renamed categories on all entries')
-          );
-        }
-      }
-
-      setCustomCategories(categoryUpdate.customCategories);
-      setCustomSubs(categoryUpdate.customSubCategories);
-
-      for (const cat of changes.addedCategories) {
-        appendLog('custom_category_added', `Added category "${cat}"`, 'Managed in Settings');
-      }
-      for (const r of changes.renamedCategories) {
-        appendLog('category_updated', `Renamed category "${r.from}"`, `${r.from} → ${r.to}`);
-      }
-      for (const cat of changes.deletedCategories) {
-        appendLog('category_deleted', `Deleted category "${cat}"`, 'Removed from active categories');
-      }
-      for (const s of changes.addedSubCategories) {
-        appendLog(
-          'custom_subcategory_added',
-          `Added sub-category "${s.subCategory}"`,
-          `Category: ${s.category}`
-        );
-      }
-      for (const s of changes.renamedSubCategories) {
-        appendLog(
-          'subcategory_updated',
-          `Renamed sub-category "${s.from}"`,
-          `${s.category}: ${s.from} → ${s.to}`
-        );
-      }
-      for (const s of changes.deletedSubCategories) {
-        appendLog(
-          'subcategory_deleted',
-          `Deleted sub-category "${s.subCategory}"`,
-          `Category: ${s.category}`
-        );
-      }
+      const catResult = applyCategoryCatalogUpdate(categoryUpdate, {
+        baseExpenses: updatedExpenses,
+        baseRecurring: reconciledRecurring,
+        syncConfigNow: false,
+        showFeedbackToast: false,
+      });
+      updatedExpenses = catResult.updatedExpenses;
+      reconciledRecurring = catResult.reconciledRecurring;
     }
 
     if (updatedExpenses !== expenses) {
@@ -1730,14 +1976,6 @@ export default function App() {
       changes.length > 0 ? changes.join(' · ') : `${updated.home} · ${formatEntryDateTime12Hour(updated)}`
     );
     triggerHaptic('saveSuccess');
-    void sendSystemNotification(
-      'Nidhi · Expense Updated',
-      `${activeActorName} updated ${formatINR(updated.amount)} · ${updated.subCategory} (${updated.home})`,
-      {
-        tag: `nidhi-exp-upd-${updated.id}`,
-        url: '/?open=ledger',
-      }
-    );
     showToast(`Updated ${formatINR(updated.amount)} (${updated.subCategory})`);
   };
 
@@ -1811,14 +2049,6 @@ export default function App() {
       `${record.subCategory} · ${record.home}${reason ? ` · Reason: "${reason}"` : ''}`
     );
     triggerHaptic('selection');
-    void sendSystemNotification(
-      'Nidhi · Delete Requested',
-      `Sent delete request for ${formatINR(record.amount)} (${record.subCategory}) to Admin.`,
-      {
-        tag: `nidhi-delreq-${reqId}`,
-        url: '/?open=ledger',
-      }
-    );
     showToast('Delete request sent to Admin');
   };
 
@@ -2268,6 +2498,11 @@ export default function App() {
           }}
           onSignOut={handleAppSignOut}
         />
+        <MandatoryUpdateModal
+          isOpen={pwaUpdate.updateAvailable}
+          isApplying={pwaUpdate.isApplying}
+          onUpdateNow={() => void applyPwaUpdate()}
+        />
       </>
     );
   }
@@ -2284,6 +2519,11 @@ export default function App() {
           userName={activeActorName}
           onSuccess={handlePinScreenSuccess}
           onForgotPinSignOut={pinScreenMode === 'unlock' ? handleForgotPinSignOut : undefined}
+        />
+        <MandatoryUpdateModal
+          isOpen={pwaUpdate.updateAvailable}
+          isApplying={pwaUpdate.isApplying}
+          onUpdateNow={() => void applyPwaUpdate()}
         />
       </>
     );
@@ -2332,12 +2572,9 @@ export default function App() {
             <TopHeader
               step={step}
               userName={activeActorName}
-              activeHome={draft.home}
               activeRole={settings.activeRole}
               pendingDeleteCount={pendingDeleteCount}
-              spendSummary={liveSpend}
               onOpenMenu={() => setDrawerOpen(true)}
-              onToggleHome={handleToggleHomeInHeader}
               onOpenDeleteRequests={() => {
                 triggerHaptic('selection');
                 setDeleteRequestsOpen(true);
@@ -2356,6 +2593,20 @@ export default function App() {
 
             <main className="flex-1 flex flex-col min-h-0">
               {step === 1 && (
+                <StepHousehold
+                  homes={settings.homes}
+                  selectedHome={draft.home}
+                  homeSummaries={step1HomeSummaries}
+                  onSelectHome={handleSelectHome}
+                  onBack={() => {
+                    triggerHaptic('stepBack');
+                    setActiveModule('ledger');
+                  }}
+                  onNext={() => advanceToStep(2)}
+                />
+              )}
+
+              {step === 2 && (
                 <StepAmount
                   rawAmount={draft.rawAmount}
                   numericAmount={numericAmount}
@@ -2364,45 +2615,36 @@ export default function App() {
                   onKeyPress={handleKeypadPress}
                   onBackspace={handleBackspace}
                   onClear={handleClearAmount}
-                  onNext={() => advanceToStep(2)}
+                  onBack={() => goBackToStep(1)}
+                  onNext={() => advanceToStep(3)}
                 />
               )}
 
-              {step === 2 && (
+              {step === 3 && (
                 <StepCategory
                   selectedCategory={draft.category}
                   categories={activeCategories}
+                  customSubs={customSubs}
                   onSelectCategory={handleSelectCategory}
                   onAddCustomCategory={handleAddCustomCategory}
-                  onBack={() => goBackToStep(1)}
+                  onBack={() => goBackToStep(2)}
                   onNext={() => {
-                    if (draft.category) advanceToStep(3);
+                    if (draft.category) advanceToStep(4);
                   }}
                 />
               )}
 
-              {step === 3 && draft.category && (
+              {step === 4 && draft.category && (
                 <StepSubCategory
                   category={draft.category}
                   selectedSubCategory={draft.subCategory}
                   subCategories={resolveSubCategoriesForCategory(draft.category, customSubs)}
                   onSelectSubCategory={handleSelectSubCategory}
                   onAddCustomSubCategory={handleAddCustomSubCategory}
-                  onBack={() => goBackToStep(2)}
-                  onNext={() => {
-                    if (draft.subCategory) advanceToStep(4);
-                  }}
-                />
-              )}
-
-              {step === 4 && (
-                <StepHousehold
-                  homes={settings.homes}
-                  selectedHome={draft.home}
-                  homeSummaries={step4HomeSummaries}
-                  onSelectHome={handleSelectHome}
                   onBack={() => goBackToStep(3)}
-                  onNext={() => advanceToStep(5)}
+                  onNext={() => {
+                    if (draft.subCategory) advanceToStep(5);
+                  }}
                 />
               )}
 
@@ -2456,7 +2698,6 @@ export default function App() {
         ) : activeModule === 'investments' ? (
           <InvestmentsModule
             userName={activeActorName}
-            lastBackupAt={lastBackupAt}
             onOpenMenu={() => setDrawerOpen(true)}
             onOpenLedger={() => handleChangeModule('ledger')}
             onStartNewEntry={handleLogAnother}
@@ -2470,7 +2711,6 @@ export default function App() {
             members={members}
             currentUserUid={googleUser.uid}
             currentUserName={activeActorName}
-            lastBackupAt={lastBackupAt}
             categories={allCategories}
             customSubs={customSubs}
             isDark={isDark}
@@ -2480,7 +2720,6 @@ export default function App() {
             onRequestDeleteExpense={handleRequestDeleteExpense}
             onOpenDeleteRequests={() => setDeleteRequestsOpen(true)}
             onExportCSV={handleExportCSV}
-            onOpenSettings={() => setSettingsOpen(true)}
             onStartNewEntry={handleLogAnother}
             onLogAction={(action, title, details) => appendLog(action, title, details)}
           />
@@ -2513,7 +2752,6 @@ export default function App() {
         activeModule={activeModule}
         userName={activeActorName}
         activeRole={settings.activeRole}
-        lastBackupAt={lastBackupAt}
         recurringCount={(settings.recurringExpenses || []).filter((r) => r.enabled).length}
         appLockEnabled={Boolean(appLockConfig?.enabled)}
         onClose={() => setDrawerOpen(false)}
@@ -2581,6 +2819,7 @@ export default function App() {
           }}
           onPreviewTheme={(nextTheme) => setPreviewTheme(nextTheme)}
           onSaveSettings={handleSaveSettings}
+          onApplyCategoryCatalog={handleApplyCategoryCatalog}
           onGoogleSignInForSheets={handleGoogleSignInForSheets}
           onSignOutApp={handleAppSignOut}
           onInviteContributor={handleInviteContributor}
@@ -2630,6 +2869,12 @@ export default function App() {
           onForgotPinSignOut={handleForgotPinSignOut}
         />
       )}
+      {/* Mandatory In-App Update Pop-up */}
+      <MandatoryUpdateModal
+        isOpen={pwaUpdate.updateAvailable}
+        isApplying={pwaUpdate.isApplying}
+        onUpdateNow={() => void applyPwaUpdate()}
+      />
     </div>
   );
 }

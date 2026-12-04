@@ -1,5 +1,6 @@
 import {
   BellRing,
+  Clock,
   Cloud,
   Download,
   HardDriveDownload,
@@ -88,6 +89,7 @@ interface SettingsSheetProps {
     renamedHomes: Array<{ from: string; to: string }>,
     categoryUpdate?: CategoryCatalogUpdatePayload
   ) => void;
+  onApplyCategoryCatalog: (categoryUpdate: CategoryCatalogUpdatePayload) => void;
   onGoogleSignInForSheets: () => Promise<void>;
   onSignOutApp: () => Promise<void>;
   onInviteContributor: (email: string) => Promise<void>;
@@ -138,6 +140,7 @@ export function SettingsSheet({
   onClose,
   onPreviewTheme,
   onSaveSettings,
+  onApplyCategoryCatalog,
   onGoogleSignInForSheets,
   onSignOutApp,
   onInviteContributor,
@@ -162,11 +165,10 @@ export function SettingsSheet({
       monthlyBudget: h.monthlyBudget,
     }))
   );
-  const [initialCategoryCatalog] = useState<EditableCategoryRow[]>(() =>
-    buildEditableCategoryCatalog(customCategories, customSubs)
-  );
+  const initialCatalogSnapshot = buildEditableCategoryCatalog(customCategories, customSubs);
+  const committedCategoryCatalogRef = useRef<EditableCategoryRow[]>(initialCatalogSnapshot);
   const [categoryRows, setCategoryRows] = useState<EditableCategoryRow[]>(() =>
-    initialCategoryCatalog.map((row) => ({
+    initialCatalogSnapshot.map((row) => ({
       ...row,
       subCategories: row.subCategories.map((sub) => ({ ...sub })),
     }))
@@ -337,7 +339,7 @@ export function SettingsSheet({
     }
 
     const serializedCatalog = serializeManagedCategoryCatalog(
-      initialCategoryCatalog,
+      committedCategoryCatalogRef.current,
       categoryRows
     );
     if (serializedCatalog.error) {
@@ -825,12 +827,35 @@ export function SettingsSheet({
                 </div>
               </div>
 
-              {/* Admin Categories & Sub-Categories Manager */}
+              {/* Admin Categories & Sub-Categories Manager (saves immediately across the whole app) */}
               <CategoryManagerSection
                 rows={categoryRows}
                 onChangeRows={(next) => {
                   setFormError(null);
                   setCategoryRows(next);
+                  const serialized = serializeManagedCategoryCatalog(
+                    committedCategoryCatalogRef.current,
+                    next
+                  );
+                  if (!serialized.error && serialized.changes.changed) {
+                    const normalizedCommitted: EditableCategoryRow[] = next.map((row) => ({
+                      id: row.id,
+                      originalName: row.name.trim().slice(0, 40),
+                      name: row.name.trim().slice(0, 40),
+                      subCategories: row.subCategories.map((sub) => ({
+                        id: sub.id,
+                        originalName: sub.name.trim().slice(0, 60),
+                        name: sub.name.trim().slice(0, 60),
+                      })),
+                    }));
+                    committedCategoryCatalogRef.current = normalizedCommitted;
+                    setCategoryRows(normalizedCommitted);
+                    onApplyCategoryCatalog({
+                      customCategories: serialized.customCategories,
+                      customSubCategories: serialized.customSubCategories,
+                      changes: serialized.changes,
+                    });
+                  }
                 }}
               />
 
@@ -863,13 +888,20 @@ export function SettingsSheet({
 
           {/* Export & Backup Files */}
           <div className="pt-3 border-t border-m3-outline-variant/45 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display text-xs font-bold text-m3-on-surface-variant">
-                Exports &amp; backup files
-              </span>
-              <span className="text-[11px] text-m3-on-surface-variant tabular-nums truncate">
-                {lastBackupAt ? `Last: ${formatDateTime12Hour(lastBackupAt)}` : 'No backup yet'}
-              </span>
+            <span className="block font-display text-xs font-bold text-m3-on-surface-variant">
+              Exports &amp; backup files
+            </span>
+
+            <div className="px-3.5 py-2.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/50 flex items-center gap-2.5">
+              <Clock className="w-4 h-4 text-m3-secondary shrink-0" strokeWidth={2.2} />
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-display font-bold text-m3-on-surface-variant">
+                  Last backup
+                </div>
+                <div className="text-xs font-semibold text-m3-on-surface tabular-nums truncate">
+                  {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -969,7 +1001,7 @@ export function SettingsSheet({
                   try {
                     const status = await checkForAppUpdate();
                     if (status === 'updating') {
-                      setUpdateCheckMessage('New version found — refreshing Nidhi...');
+                      setUpdateCheckMessage('New version available — tap Update Now to install.');
                     } else {
                       setUpdateCheckMessage('You are on the latest available version.');
                     }

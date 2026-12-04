@@ -6,12 +6,17 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const buildId = String(Date.now());
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         useCredentials: true,
         includeAssets: [
           'icon.svg',
@@ -69,11 +74,10 @@ export default defineConfig(() => {
         workbox: {
           importScripts: ['/sw-notifications.js'],
           cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/version.json'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/__/, /^\/\.well-known\//, /^\/privacy\.html$/],
+          navigateFallbackDenylist: [/^\/__/, /^\/\.well-known\//, /^\/privacy\.html$/, /^\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -110,6 +114,22 @@ export default defineConfig(() => {
           type: 'classic',
         },
       }),
+      // Writes dist/version.json on production builds for reliable mandatory update detection
+      {
+        name: 'emit-app-version-json',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify({ buildId }),
+              'utf-8'
+            );
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

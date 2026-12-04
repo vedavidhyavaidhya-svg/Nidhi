@@ -7,7 +7,8 @@ import type { CustomSubCategoryMap } from './storage';
  * and deleting built-in default categories/sub-categories while staying
  * 100% compatible with existing Firestore security rules and documents.
  */
-export const CATALOG_MANAGED_KEY = '__catalog_v1__';
+export const CATALOG_MANAGED_KEY = 'nidhiCatalogManaged';
+const LEGACY_CATALOG_MANAGED_KEY = '__catalog_v1__';
 
 export const MAX_CATEGORIES = 30;
 export const MAX_SUBCATEGORIES_PER_CATEGORY = 30;
@@ -36,8 +37,16 @@ export interface CategoryCatalogChanges {
 }
 
 export function isManagedCategoryCatalog(customSubs: CustomSubCategoryMap): boolean {
-  const marker = customSubs?.[CATALOG_MANAGED_KEY];
+  const marker = customSubs?.[CATALOG_MANAGED_KEY] ?? customSubs?.[LEGACY_CATALOG_MANAGED_KEY];
   return Array.isArray(marker) && marker.length > 0;
+}
+
+export function isReservedCatalogKey(key: string): boolean {
+  return (
+    key === CATALOG_MANAGED_KEY ||
+    key === LEGACY_CATALOG_MANAGED_KEY ||
+    /^__.*__$/.test(key)
+  );
 }
 
 function dedupeStringsCaseInsensitive(items: string[], maxLen: number, limit: number): string[] {
@@ -207,7 +216,7 @@ export function serializeManagedCategoryCatalog(
         changes: emptyChanges,
       };
     }
-    if (cleanCat === CATALOG_MANAGED_KEY) {
+    if (isReservedCatalogKey(cleanCat)) {
       return {
         error: 'That category name is reserved.',
         customCategories: [],

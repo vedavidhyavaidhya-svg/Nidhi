@@ -24,17 +24,17 @@ export function SummaryChips({
 
   const chips: ChipItem[] = [];
 
-  if (currentStep > 1 && numericAmount > 0) {
-    chips.push({ step: 1, label: formatINR(numericAmount) });
+  if (currentStep > 1 && draft.home) {
+    chips.push({ step: 1, label: draft.home });
   }
-  if (currentStep > 2 && draft.category) {
-    chips.push({ step: 2, label: draft.category });
+  if (currentStep > 2 && numericAmount > 0) {
+    chips.push({ step: 2, label: formatINR(numericAmount) });
   }
-  if (currentStep > 3 && draft.subCategory) {
-    chips.push({ step: 3, label: draft.subCategory });
+  if (currentStep > 3 && draft.category) {
+    chips.push({ step: 3, label: draft.category });
   }
-  if (currentStep > 4) {
-    chips.push({ step: 4, label: draft.home });
+  if (currentStep > 4 && draft.subCategory) {
+    chips.push({ step: 4, label: draft.subCategory });
   }
   if (currentStep > 5) {
     chips.push({

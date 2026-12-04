@@ -1,4 +1,4 @@
-import { ArrowRight, Delete, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Delete, RotateCcw } from 'lucide-react';
 import { formatINR, formatRawINRDisplay, type HomeSpendSummary } from '../utils/finance';
 
 interface StepAmountProps {
@@ -9,6 +9,7 @@ interface StepAmountProps {
   onKeyPress: (key: string) => void;
   onBackspace: () => void;
   onClear: () => void;
+  onBack: () => void;
   onNext: () => void;
 }
 
@@ -45,6 +46,7 @@ export function StepAmount({
   onKeyPress,
   onBackspace,
   onClear,
+  onBack,
   onNext,
 }: StepAmountProps) {
   const formattedDisplay = formatRawINRDisplay(rawAmount);
@@ -153,20 +155,31 @@ export function StepAmount({
           })}
         </div>
 
-        {/* Full-width Next CTA */}
-        <button
-          type="button"
-          onClick={onNext}
-          disabled={!canProceed}
-          className={`w-full h-[52px] rounded-full font-display text-base font-bold flex items-center justify-center gap-2 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m3-primary ${
-            canProceed
-              ? 'bg-m3-primary text-m3-on-primary hover:bg-m3-primary-hover active:scale-[0.98] shadow-sm cursor-pointer'
-              : 'bg-m3-surface-highest text-m3-outline cursor-not-allowed'
-          }`}
-        >
-          <span>Next</span>
-          <ArrowRight className="w-5 h-5" strokeWidth={2.4} />
-        </button>
+        {/* Bottom Back & Next Bar */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="h-[52px] px-5 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-m3-on-surface font-display text-sm font-semibold inline-flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary"
+          >
+            <ArrowLeft className="w-4 h-4" strokeWidth={2.4} />
+            <span>Back</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!canProceed}
+            className={`flex-1 h-[52px] rounded-full font-display text-base font-bold flex items-center justify-center gap-2 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m3-primary ${
+              canProceed
+                ? 'bg-m3-primary text-m3-on-primary hover:bg-m3-primary-hover active:scale-[0.98] shadow-sm cursor-pointer'
+                : 'bg-m3-surface-highest text-m3-outline cursor-not-allowed'
+            }`}
+          >
+            <span>Next</span>
+            <ArrowRight className="w-5 h-5" strokeWidth={2.4} />
+          </button>
+        </div>
       </div>
     </div>
   );

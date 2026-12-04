@@ -149,7 +149,7 @@ export function StepReview({
             </div>
             <button
               type="button"
-              onClick={() => onEditStep(1)}
+              onClick={() => onEditStep(2)}
               className="text-xs font-semibold text-m3-primary hover:underline px-2 py-1 cursor-pointer"
             >
               Edit
@@ -159,23 +159,23 @@ export function StepReview({
           <div className="divide-y divide-m3-outline-variant/35 px-5">
             <button
               type="button"
-              onClick={() => onEditStep(2)}
-              className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-80"
-            >
-              <span className="text-xs text-m3-on-surface-variant">Category</span>
-              <span className="text-sm font-semibold text-m3-on-surface text-right">
-                {draft.category} · {draft.subCategory}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onEditStep(4)}
+              onClick={() => onEditStep(1)}
               className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-80"
             >
               <span className="text-xs text-m3-on-surface-variant">Household</span>
               <span className="text-sm font-semibold text-m3-on-surface">
                 {draft.home}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onEditStep(3)}
+              className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:opacity-80"
+            >
+              <span className="text-xs text-m3-on-surface-variant">Category</span>
+              <span className="text-sm font-semibold text-m3-on-surface text-right">
+                {draft.category} · {draft.subCategory}
               </span>
             </button>
 

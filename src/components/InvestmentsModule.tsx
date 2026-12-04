@@ -1,6 +1,5 @@
 import {
   ArrowRight,
-  Clock,
   Coins,
   Landmark,
   LineChart,
@@ -9,12 +8,10 @@ import {
   Plus,
   TrendingUp,
 } from 'lucide-react';
-import { formatDateTime12Hour } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 
 interface InvestmentsModuleProps {
   userName: string;
-  lastBackupAt: string;
   onOpenMenu: () => void;
   onOpenLedger: () => void;
   onStartNewEntry: () => void;
@@ -49,7 +46,6 @@ const PLANNED_ASSET_CLASSES = [
 
 export function InvestmentsModule({
   userName,
-  lastBackupAt,
   onOpenMenu,
   onOpenLedger,
   onStartNewEntry,
@@ -57,7 +53,7 @@ export function InvestmentsModule({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-m3-bg">
       {/* Unified Top Header */}
-      <header className="shrink-0 px-4 pt-3 pb-3 border-b border-m3-outline-variant/45 bg-m3-bg space-y-2">
+      <header className="shrink-0 px-4 pt-3 pb-3 border-b border-m3-outline-variant/45 bg-m3-bg">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -99,13 +95,6 @@ export function InvestmentsModule({
             <Plus className="w-4 h-4" strokeWidth={2.5} />
             <span>Add</span>
           </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 text-[11px] text-m3-on-surface-variant pl-0.5">
-          <Clock className="w-3.5 h-3.5 text-m3-secondary shrink-0" strokeWidth={2.2} />
-          <span className="truncate tabular-nums">
-            Last backup: {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
-          </span>
         </div>
       </header>
 

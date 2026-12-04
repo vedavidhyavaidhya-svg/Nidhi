@@ -1,6 +1,5 @@
 import {
   BookOpenText,
-  Clock,
   Lock,
   PlusCircle,
   Repeat,
@@ -9,7 +8,6 @@ import {
   X,
 } from 'lucide-react';
 import type { AppModule, UserRole } from '../types/expense';
-import { formatDateTime12Hour } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 
 interface SideNavDrawerProps {
@@ -17,7 +15,6 @@ interface SideNavDrawerProps {
   activeModule: AppModule;
   userName: string;
   activeRole: UserRole;
-  lastBackupAt: string;
   recurringCount: number;
   appLockEnabled: boolean;
   onClose: () => void;
@@ -32,7 +29,6 @@ export function SideNavDrawer({
   activeModule,
   userName,
   activeRole,
-  lastBackupAt,
   recurringCount,
   appLockEnabled,
   onClose,
@@ -213,19 +209,9 @@ export function SideNavDrawer({
           </div>
         </nav>
 
-        {/* Drawer Footer: Last Backup Status + Lock Shortcut */}
-        <div className="p-3.5 border-t border-m3-outline-variant/45 bg-m3-surface-low/65 space-y-2.5">
-          <div className="flex items-start gap-2 text-[11px] text-m3-on-surface-variant">
-            <Clock className="w-3.5 h-3.5 text-m3-secondary shrink-0 mt-0.5" strokeWidth={2.2} />
-            <div className="min-w-0">
-              <div className="font-display font-bold text-m3-on-surface">Last backup</div>
-              <div className="tabular-nums truncate">
-                {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
-              </div>
-            </div>
-          </div>
-
-          {appLockEnabled && (
+        {/* Drawer Footer: Lock Shortcut */}
+        {appLockEnabled && (
+          <div className="p-3.5 border-t border-m3-outline-variant/45 bg-m3-surface-low/65">
             <button
               type="button"
               onClick={() => {
@@ -238,8 +224,8 @@ export function SideNavDrawer({
               <Lock className="w-3.5 h-3.5 text-m3-primary" strokeWidth={2.2} />
               <span>Lock Nidhi now</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
     </div>
   );

@@ -25,7 +25,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { useMemo, useState, type ComponentType, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type ComponentType, type FormEvent } from 'react';
 import {
   PAYMENT_MODES,
   type ActivityActionType,
@@ -43,7 +43,6 @@ import type { CloudMember } from '../utils/cloudSync';
 import {
   computeHomeSpendSummary,
   formatDateDDMMYYYY,
-  formatDateTime12Hour,
   formatEntryDateTime12Hour,
   formatINR,
   getDefaultCycleStartDate,
@@ -63,7 +62,6 @@ interface LedgerModuleProps {
   members: CloudMember[];
   currentUserUid: string;
   currentUserName: string;
-  lastBackupAt: string;
   categories: ExpenseCategory[];
   customSubs: CustomSubCategoryMap;
   isDark: boolean;
@@ -73,7 +71,6 @@ interface LedgerModuleProps {
   onRequestDeleteExpense: (record: ExpenseRecord, reason: string) => void;
   onOpenDeleteRequests: () => void;
   onExportCSV: () => void;
-  onOpenSettings: () => void;
   onStartNewEntry: () => void;
   onLogAction: (action: ActivityActionType, title: string, details: string) => void;
 }
@@ -137,7 +134,6 @@ export function LedgerModule({
   members,
   currentUserUid,
   currentUserName,
-  lastBackupAt,
   categories,
   customSubs,
   isDark,
@@ -147,7 +143,6 @@ export function LedgerModule({
   onRequestDeleteExpense,
   onOpenDeleteRequests,
   onExportCSV,
-  onOpenSettings,
   onStartNewEntry,
   onLogAction,
 }: LedgerModuleProps) {
@@ -155,6 +150,12 @@ export function LedgerModule({
   const [loggerFilter, setLoggerFilter] = useState<LoggerFilter>('All');
   const [categoryFilter, setCategoryFilter] = useState<'All' | ExpenseCategory>('All');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (categoryFilter !== 'All' && !categories.includes(categoryFilter)) {
+      setCategoryFilter('All');
+    }
+  }, [categories, categoryFilter]);
 
   // Choose-between-dates filter state (empty strings = all dates)
   const [dateRangeOpen, setDateRangeOpen] = useState(false);
@@ -434,29 +435,6 @@ export function LedgerModule({
             </button>
           </div>
         </div>
-
-        {/* Last Backup Date & Time Strip */}
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic('selection');
-            onOpenSettings();
-          }}
-          className="w-full flex items-center justify-between gap-2 text-left text-[11px] text-m3-on-surface-variant hover:text-m3-on-surface transition-colors cursor-pointer pl-0.5"
-        >
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <Clock className="w-3.5 h-3.5 text-m3-secondary shrink-0" strokeWidth={2.2} />
-            <span className="truncate tabular-nums">
-              Last backup:{' '}
-              <strong className="font-semibold text-m3-on-surface">
-                {lastBackupAt ? formatDateTime12Hour(lastBackupAt) : 'Not backed up yet'}
-              </strong>
-            </span>
-          </span>
-          <span className="text-[10px] font-display font-bold text-m3-primary shrink-0">
-            Backup
-          </span>
-        </button>
 
         {/* Pinned Search Bar */}
         <div className="relative">

@@ -1,18 +1,14 @@
-import { ArrowLeftRight, Bell, Menu } from 'lucide-react';
-import type { Household, UserRole, WizardStep } from '../types/expense';
-import { formatINR, type HomeSpendSummary } from '../utils/finance';
+import { Bell, Menu } from 'lucide-react';
+import type { UserRole, WizardStep } from '../types/expense';
 import { triggerHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopHeaderProps {
   step: WizardStep;
   userName: string;
-  activeHome: Household;
   activeRole: UserRole;
   pendingDeleteCount: number;
-  spendSummary: HomeSpendSummary;
   onOpenMenu: () => void;
-  onToggleHome: () => void;
   onOpenDeleteRequests: () => void;
   isComplete?: boolean;
 }
@@ -20,12 +16,9 @@ interface TopHeaderProps {
 export function TopHeader({
   step,
   userName,
-  activeHome,
   activeRole,
   pendingDeleteCount,
-  spendSummary,
   onOpenMenu,
-  onToggleHome,
   onOpenDeleteRequests,
   isComplete = false,
 }: TopHeaderProps) {
@@ -102,30 +95,12 @@ export function TopHeader({
         aria-valuemin={1}
         aria-valuemax={6}
         aria-label={`Wizard progress: step ${step} of 6`}
-        className="w-full h-1.5 rounded-full bg-m3-surface-highest overflow-hidden mb-2.5"
+        className="w-full h-1.5 rounded-full bg-m3-surface-highest overflow-hidden"
       >
         <div
           className="h-full rounded-full bg-m3-primary transition-all duration-300 ease-out"
           style={{ width: `${progressPercent}%` }}
         />
-      </div>
-
-      {/* Active Household & Today's Spend Switcher */}
-      <div className="flex items-center justify-center">
-        <button
-          type="button"
-          onClick={onToggleHome}
-          title="Tap to switch household"
-          className="w-full min-h-[42px] px-4 py-1.5 rounded-full border bg-m3-primary-container text-m3-on-primary-container border-m3-primary/20 flex items-center justify-between gap-2 text-sm font-medium transition-all active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-m3-primary"
-        >
-          <span className="truncate font-display font-semibold tabular-nums">
-            {activeHome} · Today: {formatINR(spendSummary.todaysSpend)}
-          </span>
-          <span className="inline-flex items-center gap-1 text-xs opacity-85 whitespace-nowrap shrink-0">
-            <ArrowLeftRight className="w-3.5 h-3.5" strokeWidth={2.2} />
-            Switch
-          </span>
-        </button>
       </div>
     </header>
   );

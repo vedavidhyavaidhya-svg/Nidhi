@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 import { useState, type ComponentType, type FormEvent } from 'react';
 import type { ExpenseCategory } from '../types/expense';
+import { resolveSubCategoriesForCategory } from '../utils/categories';
 import { triggerHaptic } from '../utils/haptics';
+import type { CustomSubCategoryMap } from '../utils/storage';
 
 interface StepCategoryProps {
   selectedCategory: ExpenseCategory | null;
   categories: ExpenseCategory[];
+  customSubs: CustomSubCategoryMap;
   onSelectCategory: (category: ExpenseCategory) => void;
   onAddCustomCategory: (label: string) => void;
   onBack: () => void;
@@ -88,6 +91,7 @@ const CUSTOM_CATEGORY_META: CategoryVisualMeta = {
 export function StepCategory({
   selectedCategory,
   categories,
+  customSubs,
   onSelectCategory,
   onAddCustomCategory,
   onBack,
@@ -138,6 +142,9 @@ export function StepCategory({
             const meta = CATEGORY_META[category] ?? CUSTOM_CATEGORY_META;
             const Icon = meta.icon;
             const isSelected = selectedCategory === category;
+            const liveSubs = resolveSubCategoriesForCategory(category, customSubs);
+            const dynamicSubtitle =
+              liveSubs.length > 0 ? liveSubs.slice(0, 3).join(', ') : meta.subtitle;
 
             return (
               <button
@@ -169,7 +176,7 @@ export function StepCategory({
                       isSelected ? 'text-m3-on-primary-container/80' : 'text-m3-on-surface-variant'
                     }`}
                   >
-                    {meta.subtitle}
+                    {dynamicSubtitle}
                   </div>
                 </div>
 

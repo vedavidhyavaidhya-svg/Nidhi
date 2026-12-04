@@ -23,6 +23,7 @@ import {
   OperationType,
   PRIMARY_LEDGER_ID,
 } from '../firebase';
+import { CATALOG_MANAGED_KEY } from './categories';
 import {
   DEFAULT_HOMES,
   PAYMENT_MODES,
@@ -223,8 +224,12 @@ function sanitizeCustomCategories(cats: string[]): string[] {
 function sanitizeCustomSubMap(map: CustomSubCategoryMap): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [k, list] of Object.entries(map || {})) {
-    const cleanKey = k.trim().slice(0, 40);
-    if (!cleanKey || !Array.isArray(list)) continue;
+    let cleanKey = k.trim().slice(0, 40);
+    if (cleanKey === '__catalog_v1__') {
+      cleanKey = CATALOG_MANAGED_KEY;
+    }
+    // Firestore forbids map keys matching /^__.*__$/
+    if (!cleanKey || /^__.*__$/.test(cleanKey) || !Array.isArray(list)) continue;
     const cleanVals = Array.from(
       new Set(
         list
