@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import {
   BookOpenText,
+  Landmark,
   Lock,
   PlusCircle,
   Repeat,
@@ -37,7 +39,22 @@ export function SideNavDrawer({
   onOpenRecurringBills,
   onLockNow,
 }: SideNavDrawerProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        triggerHaptic('selection');
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
+
+  const isAdmin = activeRole === 'admin';
 
   const navItems: Array<{
     id: AppModule;
@@ -47,8 +64,8 @@ export function SideNavDrawer({
   }> = [
     {
       id: 'ledger',
-      label: 'Ledger',
-      subtitle: 'Expenses, summaries & activity logs',
+      label: 'Expenses',
+      subtitle: 'Ledger, summaries & activity logs',
       icon: BookOpenText,
     },
     {
@@ -57,12 +74,22 @@ export function SideNavDrawer({
       subtitle: 'Log a new ₹ entry quickly',
       icon: PlusCircle,
     },
-    {
-      id: 'investments',
-      label: 'Investments',
-      subtitle: 'SIPs, FDs, Gold & wealth tracker',
-      icon: TrendingUp,
-    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'investments' as AppModule,
+            label: 'Investments',
+            subtitle: 'Portfolio, SIPs, FDs, Stocks & Gold',
+            icon: TrendingUp,
+          },
+          {
+            id: 'debts' as AppModule,
+            label: 'Debts',
+            subtitle: 'Loans, EMIs, prepayments & payoff',
+            icon: Landmark,
+          },
+        ]
+      : []),
   ];
 
   return (

@@ -3,6 +3,7 @@ import { BellRing, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { auth } from './firebase';
 import { AdminDeleteRequestsModal } from './components/AdminDeleteRequestsModal';
+import { DebtsModule } from './components/DebtsModule';
 import { InvestmentsModule } from './components/InvestmentsModule';
 import { LedgerModule } from './components/LedgerModule';
 import { LoginScreen } from './components/LoginScreen';
@@ -21,14 +22,18 @@ import { StepSubCategory } from './components/StepSubCategory';
 import { SummaryChips } from './components/SummaryChips';
 import { TopHeader } from './components/TopHeader';
 import {
+  ADMIN_ONLY_ACTIVITY_ACTIONS,
   type ActivityActionType,
   type ActivityLogEntry,
   type AppModule,
   type AppSettings,
+  type DebtPaymentRecord,
+  type DebtRecord,
   type DeleteRequest,
   type ExpenseCategory,
   type ExpenseRecord,
   type Household,
+  type InvestmentRecord,
   type PaymentMode,
   type RecurringExpenseRule,
   type ThemeMode,
@@ -42,6 +47,7 @@ import {
   setAppLockEnabled,
   type AppLockConfig,
 } from './utils/appLock';
+import { invokeTopBackHandler, useBackStackCount } from './utils/backNavigation';
 import {
   isManagedCategoryCatalog,
   resolveActiveCategories,
@@ -52,15 +58,22 @@ import {
   cloudBatchRenameExpenseHomes,
   cloudClearAllExpenses,
   cloudCreateActivityLog,
+  cloudCreateDebt,
   cloudCreateDeleteRequest,
   cloudCreateExpense,
+  cloudCreateInvestment,
+  cloudDeleteDebt,
   cloudDeleteExpense,
+  cloudDeleteInvestment,
   cloudInviteContributor,
+  cloudLogDebtPayment,
+  cloudMergeImportedSheetData,
   cloudRemoveContributorMember,
   cloudResolveDeleteRequest,
   cloudRestoreFromBackup,
   cloudRevokeInvite,
   cloudSyncMemberUidsAcrossCollections,
+  cloudUpdateDebt,
   cloudUpdateExpense,
   cloudUpdateLedgerConfig,
   loadLedgerMembersByUids,
@@ -69,8 +82,11 @@ import {
   saveUserPreferences,
   subscribeToActivityLogs,
   subscribeToAdminMembersAndInvites,
+  subscribeToDebtPayments,
+  subscribeToDebts,
   subscribeToDeleteRequests,
   subscribeToExpenses,
+  subscribeToInvestments,
   subscribeToLedgerWorkspace,
   type CloudInvite,
   type CloudMember,
@@ -91,12 +107,14 @@ import {
   googleSignInForSheets,
   googleSignOut,
   isAutoSheetBackupEnabled,
+  readNidhiFromGoogleSheet,
   setAutoSheetBackupEnabled,
   signInWithGoogleApp,
   verifyLinkedSpreadsheet,
   type LinkedSpreadsheetInfo,
 } from './utils/googleSheets';
 import { setHapticsEnabled, triggerHaptic } from './utils/haptics';
+import { createUuid } from './utils/portfolioMath';
 import {
   dismissNotificationBanner,
   getLastSeenActivityTimestamp,
@@ -222,6 +240,10 @@ export default function App() {
   const [customSubs, setCustomSubs] = useState<CustomSubCategoryMap>(() => loadCustomSubCategories());
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() => loadActivityLogs());
   const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>(() => loadDeleteRequests());
+  // Strictly Admin-only collections (never cached in localStorage or subscribed on Contributor sessions)
+  const [investments, setInvestments] = useState<InvestmentRecord[]>([]);
+  const [debts, setDebts] = useState<DebtRecord[]>([]);
+  const [debtPayments, setDebtPayments] = useState<DebtPaymentRecord[]>([]);
 
   const [previewTheme, setPreviewTheme] = useState<ThemeMode | null>(null);
   const [activeModule, setActiveModule] = useState<AppModule>('ledger');
@@ -268,14 +290,18 @@ export default function App() {
     return subscribeToPwaUpdate(setPwaUpdate);
   }, []);
 
-  // Browser / Android PWA Back-navigation guard so pressing Back inside +Add or modals returns within Nidhi instead of exiting the app
+  // Browser / Android PWA Back-navigation guard so pressing Back inside +Add, Investments, Debts, wizards, or modals returns within Nidhi cleanly without closing the app
+  const childBackStackCount = useBackStackCount();
+  const [popSeq, setPopSeq] = useState(0);
+
   const isAtRootView =
     activeModule === 'ledger' &&
     !drawerOpen &&
     !settingsOpen &&
     !recurringModalOpen &&
     !deleteRequestsOpen &&
-    pinScreenMode === 'none';
+    pinScreenMode === 'none' &&
+    childBackStackCount === 0;
 
   const navStateRef = useRef({
     activeModule,
@@ -313,8 +339,6 @@ export default function App() {
     pwaUpdate.updateAvailable,
   ]);
 
-  const skipNextPopRef = useRef(false);
-
   useEffect(() => {
     if (authStatus !== 'authorized') return;
     const needsGuard = !isAtRootView || pwaUpdate.updateAvailable;
@@ -322,90 +346,84 @@ export default function App() {
 
     if (needsGuard && !hasGuard) {
       window.history.pushState({ nidhiGuard: true }, '');
-    } else if (!needsGuard && hasGuard) {
-      skipNextPopRef.current = true;
-      window.history.back();
     }
-  }, [authStatus, isAtRootView, pwaUpdate.updateAvailable]);
+  }, [authStatus, isAtRootView, pwaUpdate.updateAvailable, popSeq]);
 
   useEffect(() => {
     const onPopState = () => {
-      if (skipNextPopRef.current) {
-        skipNextPopRef.current = false;
-        return;
-      }
-
       const cur = navStateRef.current;
 
-      // Mandatory update modal cannot be dismissed via Back
-      if (cur.updateAvailable) {
+      // Mandatory update modal and active PIN lock screen cannot be dismissed via Back
+      if (cur.updateAvailable || cur.pinScreenMode === 'unlock') {
         window.history.pushState({ nidhiGuard: true }, '');
         return;
       }
 
-      if (cur.pinScreenMode === 'change' || cur.pinScreenMode === 'verify_disable') {
+      if (
+        cur.pinScreenMode === 'setup' ||
+        cur.pinScreenMode === 'change' ||
+        cur.pinScreenMode === 'verify_disable'
+      ) {
+        triggerHaptic('stepBack');
         setPinScreenMode('none');
-        if (cur.activeModule !== 'ledger') {
-          window.history.pushState({ nidhiGuard: true }, '');
-        }
-        return;
-      }
-
-      if (cur.settingsOpen) {
-        setPreviewTheme(null);
-        setSettingsOpen(false);
-        setNotifPermission(getSystemNotificationPermission());
-        if (cur.activeModule !== 'ledger') {
-          window.history.pushState({ nidhiGuard: true }, '');
-        }
-        return;
-      }
-
-      if (cur.recurringModalOpen) {
-        setRecurringModalOpen(false);
-        if (cur.activeModule !== 'ledger') {
-          window.history.pushState({ nidhiGuard: true }, '');
-        }
-        return;
-      }
-
-      if (cur.deleteRequestsOpen) {
-        setDeleteRequestsOpen(false);
-        if (cur.activeModule !== 'ledger') {
-          window.history.pushState({ nidhiGuard: true }, '');
-        }
+        setPopSeq((n) => n + 1);
         return;
       }
 
       if (cur.drawerOpen) {
+        triggerHaptic('stepBack');
         setDrawerOpen(false);
-        if (cur.activeModule !== 'ledger') {
-          window.history.pushState({ nidhiGuard: true }, '');
-        }
+        setPopSeq((n) => n + 1);
+        return;
+      }
+
+      if (cur.deleteRequestsOpen) {
+        triggerHaptic('stepBack');
+        setDeleteRequestsOpen(false);
+        setPopSeq((n) => n + 1);
+        return;
+      }
+
+      if (cur.recurringModalOpen) {
+        triggerHaptic('stepBack');
+        setRecurringModalOpen(false);
+        setPopSeq((n) => n + 1);
+        return;
+      }
+
+      if (cur.settingsOpen) {
+        triggerHaptic('stepBack');
+        setPreviewTheme(null);
+        setSettingsOpen(false);
+        setNotifPermission(getSystemNotificationPermission());
+        setPopSeq((n) => n + 1);
+        return;
+      }
+
+      // Let active child wizards, modals, or sub-tabs handle Back in LIFO order
+      if (invokeTopBackHandler()) {
+        setPopSeq((n) => n + 1);
         return;
       }
 
       if (cur.activeModule === 'entry') {
+        triggerHaptic('stepBack');
         if (cur.savedRecord) {
-          triggerHaptic('stepBack');
           setSavedRecord(null);
           setActiveModule('ledger');
-          return;
-        }
-        if (cur.step > 1) {
-          triggerHaptic('stepBack');
+        } else if (cur.step > 1) {
           setStep((cur.step - 1) as WizardStep);
-          window.history.pushState({ nidhiGuard: true }, '');
-          return;
+        } else {
+          setActiveModule('ledger');
         }
-        triggerHaptic('stepBack');
-        setActiveModule('ledger');
+        setPopSeq((n) => n + 1);
         return;
       }
 
-      if (cur.activeModule === 'investments') {
+      if (cur.activeModule === 'investments' || cur.activeModule === 'debts') {
         triggerHaptic('stepBack');
         setActiveModule('ledger');
+        setPopSeq((n) => n + 1);
       }
     };
 
@@ -419,6 +437,9 @@ export default function App() {
   const customSubsRef = useRef(customSubs);
   const activityLogsRef = useRef(activityLogs);
   const deleteRequestsRef = useRef(deleteRequests);
+  const investmentsRef = useRef(investments);
+  const debtsRef = useRef(debts);
+  const debtPaymentsRef = useRef(debtPayments);
   const googleUserRef = useRef(googleUser);
   const memberUidsRef = useRef(memberUids);
   const lastCheckedDateRef = useRef(getLocalDateString());
@@ -439,8 +460,26 @@ export default function App() {
   customSubsRef.current = customSubs;
   activityLogsRef.current = activityLogs;
   deleteRequestsRef.current = deleteRequests;
+  investmentsRef.current = investments;
+  debtsRef.current = debts;
+  debtPaymentsRef.current = debtPayments;
   googleUserRef.current = googleUser;
   memberUidsRef.current = memberUids;
+
+  const isAdminSession = authorizedRole === 'admin' && settings.activeRole === 'admin';
+
+  // Strict Admin-only route gate: Contributors are always redirected back to Expenses (ledger)
+  useEffect(() => {
+    if (!isAdminSession && (activeModule === 'investments' || activeModule === 'debts')) {
+      setActiveModule('ledger');
+    }
+  }, [isAdminSession, activeModule]);
+
+  // Exclude investment/debt activity entries from Contributor sessions
+  const visibleActivityLogs = useMemo(() => {
+    if (isAdminSession) return activityLogs;
+    return activityLogs.filter((entry) => !ADMIN_ONLY_ACTIVITY_ACTIONS.has(entry.action));
+  }, [activityLogs, isAdminSession]);
 
   const effectiveTheme: ThemeMode = previewTheme ?? settings.theme;
   const isDark = effectiveTheme === 'dark';
@@ -560,16 +599,43 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Open Ledger directly when user taps an external OS notification
+  // Open requested module from URL/hash (strictly blocking investments/debts for Contributors)
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('open') === 'ledger') {
-      setActiveModule('ledger');
-      params.delete('open');
-      const nextSearch = params.toString();
-      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, '', cleanUrl);
-    }
+    const syncRouteFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const openParam = (params.get('open') || '').toLowerCase();
+      const hashRoute = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+      const requested = openParam || hashRoute;
+
+      if (requested === 'investments' || requested === 'debts') {
+        if (isAdminSession) {
+          setActiveModule(requested as AppModule);
+        } else {
+          setActiveModule('ledger');
+          if (hashRoute) {
+            window.history.replaceState(
+              window.history.state,
+              '',
+              `${window.location.pathname}${window.location.search}`
+            );
+          }
+        }
+      } else if (openParam === 'ledger') {
+        setActiveModule('ledger');
+      }
+
+      if (openParam) {
+        params.delete('open');
+        const nextSearch = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${
+          isAdminSession ? window.location.hash : ''
+        }`;
+        window.history.replaceState(window.history.state, '', cleanUrl);
+      }
+    };
+
+    syncRouteFromUrl();
+    window.addEventListener('hashchange', syncRouteFromUrl);
 
     const handleCustomOpenLedger = () => setActiveModule('ledger');
     const handleSwMessage = (event: MessageEvent) => {
@@ -583,12 +649,13 @@ export default function App() {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
     }
     return () => {
+      window.removeEventListener('hashchange', syncRouteFromUrl);
       window.removeEventListener('nidhi:open-ledger', handleCustomOpenLedger);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, []);
+  }, [isAdminSession]);
 
   // Persist local cache mirror
   useEffect(() => {
@@ -728,6 +795,10 @@ export default function App() {
         setMemberUids([]);
         setMembers([]);
         setInvites([]);
+        setInvestments([]);
+        setDebts([]);
+        setDebtPayments([]);
+        setActiveModule('ledger');
         setAppLockConfig(null);
         setPinScreenMode('none');
         setAuthStatus('signed_out');
@@ -1026,12 +1097,38 @@ export default function App() {
     );
 
     let unsubAdminRoster: (() => void) | null = null;
+    let unsubInvestments: (() => void) | null = null;
+    let unsubDebts: (() => void) | null = null;
+    let unsubDebtPayments: (() => void) | null = null;
+
     if (isAdminUser) {
       unsubAdminRoster = subscribeToAdminMembersAndInvites(
         (mList) => setMembers(mList),
         (iList) => setInvites(iList),
         onSubError
       );
+      unsubInvestments = subscribeToInvestments(
+        uid,
+        isBootstrapAdmin,
+        (list) => setInvestments(list),
+        onSubError
+      );
+      unsubDebts = subscribeToDebts(
+        uid,
+        isBootstrapAdmin,
+        (list) => setDebts(list),
+        onSubError
+      );
+      unsubDebtPayments = subscribeToDebtPayments(
+        uid,
+        isBootstrapAdmin,
+        (list) => setDebtPayments(list),
+        onSubError
+      );
+    } else {
+      setInvestments([]);
+      setDebts([]);
+      setDebtPayments([]);
     }
 
     return () => {
@@ -1040,6 +1137,9 @@ export default function App() {
       unsubDeleteReqs();
       unsubLogs();
       unsubAdminRoster?.();
+      unsubInvestments?.();
+      unsubDebts?.();
+      unsubDebtPayments?.();
     };
   }, [authStatus, authorizedRole, googleUser, isBootstrapAdmin, reportCloudError, showToast]);
 
@@ -1492,16 +1592,154 @@ export default function App() {
   };
 
   const handleChangeModule = (nextModule: AppModule) => {
+    if ((nextModule === 'investments' || nextModule === 'debts') && !isAdminSession) {
+      setActiveModule('ledger');
+      return;
+    }
+    setSettingsOpen(false);
+    setRecurringModalOpen(false);
+    setDeleteRequestsOpen(false);
+    if (nextModule !== 'entry') {
+      setSavedRecord(null);
+    }
     if (nextModule === activeModule) return;
     triggerHaptic('selection');
     setActiveModule(nextModule);
     const label =
       nextModule === 'ledger'
-        ? 'Ledger'
+        ? 'Expenses'
         : nextModule === 'investments'
           ? 'Investments'
-          : 'Add Expense';
+          : nextModule === 'debts'
+            ? 'Debts'
+            : 'Add Expense';
     appendLog('module_switched', `Opened ${label}`, `Switched view to ${label}`);
+  };
+
+  // Admin-only Investments & Debts CRUD handlers
+  const handleCreateInvestment = async (record: InvestmentRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    setInvestments((prev) => [record, ...prev]);
+    try {
+      await cloudCreateInvestment(record, googleUser.uid);
+      appendLog(
+        'investment_created',
+        `${record.action}: ${formatINR(record.amount)}`,
+        `${record.schemeName} (${record.assetClass}) · ${record.home} · ${record.investor}${record.sipDay ? ` · SIP Day ${record.sipDay}` : ''}`
+      );
+      showToast(`Saved ${record.schemeName} (${formatINR(record.amount)})`);
+    } catch (err) {
+      reportCloudError(err, 'Could not sync investment to cloud');
+    }
+  };
+
+  const handleDeleteInvestment = async (record: InvestmentRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    setInvestments((prev) => prev.filter((item) => item.id !== record.id));
+    try {
+      await cloudDeleteInvestment(record.id);
+      appendLog(
+        'investment_deleted',
+        `Deleted investment entry ${formatINR(record.amount)}`,
+        `${record.schemeName} · ${record.action} · ${record.home}`
+      );
+      showToast(`Deleted ${record.schemeName} entry`);
+    } catch (err) {
+      reportCloudError(err, 'Could not delete investment in cloud');
+    }
+  };
+
+  const handleCreateDebt = async (loan: DebtRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    setDebts((prev) => [loan, ...prev]);
+    try {
+      await cloudCreateDebt(loan, googleUser.uid);
+      appendLog(
+        'debt_created',
+        `Added loan "${loan.loanName}" (${formatINR(loan.originalPrincipal)})`,
+        `${loan.debtType} · ${loan.lender} · ${loan.home} · ${loan.interestRate}% · EMI ${formatINR(loan.monthlyEmi)}`
+      );
+      showToast(`Added loan "${loan.loanName}"`);
+    } catch (err) {
+      reportCloudError(err, 'Could not save loan to cloud');
+    }
+  };
+
+  const handleUpdateDebt = async (loan: DebtRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    setDebts((prev) => prev.map((d) => (d.id === loan.id ? loan : d)));
+    try {
+      await cloudUpdateDebt(loan);
+      appendLog(
+        'debt_updated',
+        `Updated loan "${loan.loanName}"`,
+        `Outstanding ${formatINR(loan.currentOutstanding)} · ${loan.status} · ${loan.home}`
+      );
+      showToast(`Updated "${loan.loanName}"`);
+    } catch (err) {
+      reportCloudError(err, 'Could not update loan in cloud');
+    }
+  };
+
+  const handleDeleteDebt = async (loan: DebtRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    setDebts((prev) => prev.filter((d) => d.id !== loan.id));
+    try {
+      await cloudDeleteDebt(loan.id);
+      appendLog(
+        'debt_deleted',
+        `Deleted loan "${loan.loanName}"`,
+        `${loan.lender} · ${loan.home} · Outstanding ${formatINR(loan.currentOutstanding)}`
+      );
+      showToast(`Deleted "${loan.loanName}"`);
+    } catch (err) {
+      reportCloudError(err, 'Could not delete loan in cloud');
+    }
+  };
+
+  const handleLogDebtPayment = async (payment: DebtPaymentRecord, updatedLoan: DebtRecord) => {
+    if (!googleUser || !isAdminSession) return;
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+
+    let linkedExpense: ExpenseRecord | null = null;
+    if (payment.countAsExpense) {
+      const expId = payment.linkedExpenseId || createUuid();
+      linkedExpense = {
+        id: expId,
+        amount: payment.totalPaid,
+        category: 'Debt / EMI',
+        subCategory: payment.loanName,
+        home: payment.home,
+        paymentMode: 'Debit / Bank',
+        date: payment.date,
+        logger: activeActorName,
+        authorUid: googleUser.uid,
+        note: payment.note || `${payment.paymentType} · ${payment.loanName}`,
+        createdAt: payment.createdAt,
+      };
+      payment = { ...payment, linkedExpenseId: expId };
+      notifiedExpenseIdsRef.current.add(expId);
+      setExpenses((prev) => [linkedExpense!, ...prev]);
+    }
+
+    setDebts((prev) => prev.map((d) => (d.id === updatedLoan.id ? updatedLoan : d)));
+    setDebtPayments((prev) => [payment, ...prev]);
+
+    try {
+      await cloudLogDebtPayment(payment, updatedLoan, linkedExpense, googleUser.uid, uids);
+      appendLog(
+        'debt_payment_logged',
+        `Logged ${payment.paymentType}: ${formatINR(payment.totalPaid)}`,
+        `${payment.loanName} · Principal ${formatINR(payment.principalComponent)} · Interest ${formatINR(payment.interestComponent)} · Remaining ${formatINR(updatedLoan.currentOutstanding)}${payment.countAsExpense ? ' · Added to Ledger (Debt / EMI)' : ''}`
+      );
+      showToast(
+        updatedLoan.status === 'Closed'
+          ? `${updatedLoan.loanName} paid off & closed!`
+          : `Logged ${formatINR(payment.totalPaid)} for ${updatedLoan.loanName}`
+      );
+    } catch (err) {
+      reportCloudError(err, 'Could not sync debt payment to cloud');
+    }
   };
 
   const handleChangeRecurringRules = (nextRules: RecurringExpenseRule[]) => {
@@ -2359,7 +2597,8 @@ export default function App() {
     if (autoSheetBackupInFlightRef.current) return;
     const token = getCachedGoogleAccessToken();
     const sheetId = settingsRef.current.googleSheetId;
-    if (!token || !sheetId) {
+    const isAdmin = settingsRef.current.activeRole === 'admin';
+    if (!token || !sheetId || !isAdmin) {
       if (!token) setHasGoogleToken(false);
       return;
     }
@@ -2367,9 +2606,13 @@ export default function App() {
     setIsAutoBackingUpSheet(true);
     try {
       const info = await backupNidhiToGoogleSheet(token, sheetId, {
+        isAdmin,
         settings: settingsRef.current,
         expenses: expensesRef.current,
         logs: activityLogsRef.current,
+        investments: investmentsRef.current,
+        debts: debtsRef.current,
+        debtPayments: debtPaymentsRef.current,
       });
       const nowIso = new Date().toISOString();
       setSettings((prev) => ({
@@ -2421,14 +2664,23 @@ export default function App() {
     const recSig = (settings.recurringExpenses || [])
       .map((r) => `${r.id}:${r.amount}:${r.enabled}:${r.dayOfMonth}:${r.category}:${r.subCategory}`)
       .join('|');
-    return `${expSig}::${homesSig}::${recSig}`;
-  }, [expenses, settings.homes, settings.recurringExpenses]);
+    const invSig = investments
+      .map((i) => `${i.id}:${i.amount}:${i.action}:${i.schemeName}:${i.date}:${i.home}`)
+      .join('|');
+    const debtSig = debts
+      .map((d) => `${d.id}:${d.currentOutstanding}:${d.status}:${d.monthlyEmi}:${d.interestRate}`)
+      .join('|');
+    const paySig = debtPayments
+      .map((p) => `${p.id}:${p.loanId}:${p.totalPaid}:${p.principalComponent}:${p.date}`)
+      .join('|');
+    return `${expSig}::${homesSig}::${recSig}::${invSig}::${debtSig}::${paySig}`;
+  }, [expenses, settings.homes, settings.recurringExpenses, investments, debts, debtPayments]);
 
   useEffect(() => {
     if (
       authStatus !== 'authorized' ||
       !cloudReady ||
-      settings.activeRole !== 'admin' ||
+      !isAdminSession ||
       !autoSheetBackupEnabled ||
       !settings.googleSheetId ||
       !hasGoogleToken
@@ -2456,7 +2708,7 @@ export default function App() {
   }, [
     authStatus,
     cloudReady,
-    settings.activeRole,
+    isAdminSession,
     settings.googleSheetId,
     autoSheetBackupEnabled,
     hasGoogleToken,
@@ -2507,10 +2759,12 @@ export default function App() {
       setHasGoogleToken(false);
       throw new Error('Please authorize Google Sheets access first.');
     }
-    const info = await createNidhiBackupSpreadsheet(token);
+    const isAdmin = settingsRef.current.activeRole === 'admin';
+    const info = await createNidhiBackupSpreadsheet(token, isAdmin);
     applyLinkedSheet(info, 'Created & linked Google Sheet');
     const nowIso = new Date().toISOString();
     await backupNidhiToGoogleSheet(token, info.spreadsheetId, {
+      isAdmin,
       settings: {
         ...settingsRef.current,
         googleSheetId: info.spreadsheetId,
@@ -2518,14 +2772,19 @@ export default function App() {
         googleSheetTitle: info.title,
       },
       expenses: expensesRef.current,
-      logs: activityLogsRef.current,
+      logs: isAdmin
+        ? activityLogsRef.current
+        : activityLogsRef.current.filter((l) => !ADMIN_ONLY_ACTIVITY_ACTIONS.has(l.action)),
+      investments: isAdmin ? investmentsRef.current : [],
+      debts: isAdmin ? debtsRef.current : [],
+      debtPayments: isAdmin ? debtPaymentsRef.current : [],
     });
     setSettings((prev) => ({ ...prev, lastSheetBackupAt: nowIso }));
     void cloudUpdateLedgerConfig({ lastSheetBackupAt: nowIso }).catch(() => {});
     appendLog(
       'sheet_backed_up',
       `Backed up to Google Sheet "${info.title}"`,
-      `${expensesRef.current.length} ledger entries · ${activityLogsRef.current.length} activity logs`
+      `${expensesRef.current.length} ledger · ${investmentsRef.current.length} investments · ${debtsRef.current.length} loans`
     );
     triggerHaptic('saveSuccess');
     showToast('Backup Google Sheet created & synced');
@@ -2576,10 +2835,17 @@ export default function App() {
       throw new Error('Link or create a Google Sheet first.');
     }
 
+    const isAdmin = settingsRef.current.activeRole === 'admin';
     const info = await backupNidhiToGoogleSheet(token, settingsRef.current.googleSheetId, {
+      isAdmin,
       settings: settingsRef.current,
       expenses: expensesRef.current,
-      logs: activityLogsRef.current,
+      logs: isAdmin
+        ? activityLogsRef.current
+        : activityLogsRef.current.filter((l) => !ADMIN_ONLY_ACTIVITY_ACTIONS.has(l.action)),
+      investments: isAdmin ? investmentsRef.current : [],
+      debts: isAdmin ? debtsRef.current : [],
+      debtPayments: isAdmin ? debtPaymentsRef.current : [],
     });
 
     const nowIso = new Date().toISOString();
@@ -2597,11 +2863,44 @@ export default function App() {
     appendLog(
       'sheet_backed_up',
       `Backed up to Google Sheet "${info.title}"`,
-      `${expensesRef.current.length} ledger entries · ${activityLogsRef.current.length} activity logs`
+      `${expensesRef.current.length} ledger · ${investmentsRef.current.length} investments · ${debtsRef.current.length} loans · ${debtPaymentsRef.current.length} debt payments`
     );
     triggerHaptic('saveSuccess');
     showToast('Backed up to Google Sheets');
     return true;
+  };
+
+  const handleRestoreFromGoogleSheet = async (): Promise<string | null> => {
+    if (!googleUser || !isAdminSession) return null;
+    const token = getCachedGoogleAccessToken();
+    if (!token) {
+      setHasGoogleToken(false);
+      throw new Error('Google Sheets session expired. Please reconnect in Settings.');
+    }
+    if (!settingsRef.current.googleSheetId) {
+      throw new Error('Link a Google Sheet first.');
+    }
+
+    const imported = await readNidhiFromGoogleSheet(token, settingsRef.current.googleSheetId, {
+      isAdmin: true,
+    });
+
+    const uids = memberUidsRef.current.length > 0 ? memberUidsRef.current : [googleUser.uid];
+    await cloudMergeImportedSheetData({
+      expenses: imported.expenses,
+      investments: imported.investments,
+      debts: imported.debts,
+      debtPayments: imported.debtPayments,
+      isAdmin: true,
+      authorUid: googleUser.uid,
+      memberUids: uids,
+    });
+
+    const summary = `Merged ${imported.expenses.length} expenses, ${imported.investments.length} investments, ${imported.debts.length} loans & ${imported.debtPayments.length} debt payments.`;
+    appendLog('sheet_restored', `Imported from Google Sheet "${imported.info.title}"`, summary);
+    triggerHaptic('saveSuccess');
+    showToast(summary);
+    return summary;
   };
 
   // Render Login / Loading / Invite-Required Gate before entering Nidhi
@@ -2825,17 +3124,31 @@ export default function App() {
               )}
             </main>
           </>
-        ) : activeModule === 'investments' ? (
+        ) : isAdminSession && activeModule === 'investments' ? (
           <InvestmentsModule
             userName={activeActorName}
+            homes={settings.homes}
+            investments={investments}
             onOpenMenu={() => setDrawerOpen(true)}
-            onOpenLedger={() => handleChangeModule('ledger')}
-            onStartNewEntry={handleLogAnother}
+            onCreateInvestment={handleCreateInvestment}
+            onDeleteInvestment={handleDeleteInvestment}
+          />
+        ) : isAdminSession && activeModule === 'debts' ? (
+          <DebtsModule
+            userName={activeActorName}
+            homes={settings.homes}
+            debts={debts}
+            debtPayments={debtPayments}
+            onOpenMenu={() => setDrawerOpen(true)}
+            onCreateDebt={handleCreateDebt}
+            onUpdateDebt={handleUpdateDebt}
+            onDeleteDebt={handleDeleteDebt}
+            onLogDebtPayment={handleLogDebtPayment}
           />
         ) : (
           <LedgerModule
             expenses={expenses}
-            activityLogs={activityLogs}
+            activityLogs={visibleActivityLogs}
             deleteRequests={deleteRequests}
             settings={settings}
             members={members}
@@ -2915,7 +3228,10 @@ export default function App() {
           autoSheetBackupEnabled={autoSheetBackupEnabled}
           isAutoBackingUpSheet={isAutoBackingUpSheet}
           expenseCount={expenses.length}
-          logCount={activityLogs.length}
+          logCount={visibleActivityLogs.length}
+          investmentCount={investments.length}
+          debtCount={debts.length}
+          debtPaymentCount={debtPayments.length}
           googleUser={googleUser}
           hasGoogleToken={hasGoogleToken}
           isSigningInGoogle={isSigningInSheets}
@@ -2962,6 +3278,7 @@ export default function App() {
           onLinkGoogleSheet={handleLinkGoogleSheet}
           onUnlinkGoogleSheet={handleUnlinkGoogleSheet}
           onBackupToGoogleSheet={handleBackupToGoogleSheet}
+          onRestoreFromGoogleSheet={handleRestoreFromGoogleSheet}
           onExportCSV={handleExportCSV}
           onBackupJSON={handleBackupJSON}
           onRestoreJSON={handleRestoreJSON}

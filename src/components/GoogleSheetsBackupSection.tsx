@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  DownloadCloud,
   ExternalLink,
   FileSpreadsheet,
   Link2,
@@ -28,6 +29,9 @@ interface GoogleSheetsBackupSectionProps {
   isAutoBackingUp: boolean;
   expenseCount: number;
   logCount: number;
+  investmentCount: number;
+  debtCount: number;
+  debtPaymentCount: number;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onToggleAutoBackup: (enabled: boolean) => void;
@@ -35,6 +39,7 @@ interface GoogleSheetsBackupSectionProps {
   onLinkExistingSheet: (spreadsheetId: string) => Promise<LinkedSpreadsheetInfo | null>;
   onUnlinkSheet: () => void;
   onBackupToSheet: () => Promise<boolean>;
+  onRestoreFromSheet: () => Promise<string | null>;
 }
 
 export function GoogleSheetsBackupSection({
@@ -49,17 +54,22 @@ export function GoogleSheetsBackupSection({
   isAutoBackingUp,
   expenseCount,
   logCount,
+  investmentCount,
+  debtCount,
+  debtPaymentCount,
   onSignIn,
   onToggleAutoBackup,
   onCreateNewSheet,
   onLinkExistingSheet,
   onUnlinkSheet,
   onBackupToSheet,
+  onRestoreFromSheet,
 }: GoogleSheetsBackupSectionProps) {
   const [sheetInput, setSheetInput] = useState('');
   const [showLinkInput, setShowLinkInput] = useState(false);
-  const [busyAction, setBusyAction] = useState<'create' | 'link' | 'backup' | null>(null);
+  const [busyAction, setBusyAction] = useState<'create' | 'link' | 'backup' | 'restore' | null>(null);
   const [confirmBackupOpen, setConfirmBackupOpen] = useState(false);
+  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [confirmEnableAutoOpen, setConfirmEnableAutoOpen] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
@@ -128,10 +138,27 @@ export function GoogleSheetsBackupSection({
     try {
       const ok = await onBackupToSheet();
       if (ok) {
-        setStatusSuccess('Backup synced to Google Sheets.');
+        setStatusSuccess('Backup synced to all 6 Google Sheets tabs.');
       }
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Google Sheets backup failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    setConfirmRestoreOpen(false);
+    setStatusError(null);
+    setStatusSuccess(null);
+    setBusyAction('restore');
+    try {
+      const summary = await onRestoreFromSheet();
+      if (summary) {
+        setStatusSuccess(summary);
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Could not import from Google Sheet.');
     } finally {
       setBusyAction(null);
     }
@@ -217,6 +244,29 @@ export function GoogleSheetsBackupSection({
               </button>
             )}
           </div>
+
+          {hasAccessToken && (
+            <button
+              type="button"
+              disabled={busyAction !== null || isAutoBackingUp}
+              onClick={() => {
+                triggerHaptic('selection');
+                setStatusError(null);
+                setStatusSuccess(null);
+                setConfirmRestoreOpen(true);
+              }}
+              className="w-full min-h-[38px] px-3 rounded-full bg-m3-surface-container hover:bg-m3-surface-high text-m3-on-surface font-display text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 cursor-pointer"
+            >
+              {busyAction === 'restore' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <DownloadCloud className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {busyAction === 'restore' ? 'Importing from Sheet…' : 'Import / Merge from Sheet'}
+              </span>
+            </button>
+          )}
 
           {/* Automatic Google Sheets Sync Toggle */}
           <div className="pt-2 border-t border-m3-outline-variant/35 flex items-center justify-between gap-3">
@@ -438,14 +488,16 @@ export function GoogleSheetsBackupSection({
                 Confirm Google Sheets backup?
               </h3>
               <p className="text-xs text-m3-on-surface-variant leading-relaxed">
-                This will overwrite the <span className="font-semibold text-m3-on-surface">Ledger</span>,{' '}
-                <span className="font-semibold text-m3-on-surface">Activity Logs</span>, and{' '}
-                <span className="font-semibold text-m3-on-surface">Recurring &amp; Homes</span> tabs in{' '}
+                This will sync <span className="font-semibold text-m3-on-surface">Ledger</span> ({expenseCount}),{' '}
+                <span className="font-semibold text-m3-on-surface">Activity Logs</span> ({logCount}),{' '}
+                <span className="font-semibold text-m3-on-surface">Recurring &amp; Homes</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Investments Log</span> ({investmentCount}),{' '}
+                <span className="font-semibold text-m3-on-surface">Debts Master</span> ({debtCount}), and{' '}
+                <span className="font-semibold text-m3-on-surface">Debt Payments</span> ({debtPaymentCount}) in{' '}
                 <span className="font-semibold text-m3-on-surface">
                   &ldquo;{sheetTitle || 'Nidhi Backup Sheet'}&rdquo;
                 </span>{' '}
-                with {expenseCount} ledger {expenseCount === 1 ? 'entry' : 'entries'} and {logCount} activity{' '}
-                {logCount === 1 ? 'log' : 'logs'}.
+                using split Date &amp; Time columns.
               </p>
             </div>
 
@@ -471,6 +523,62 @@ export function GoogleSheetsBackupSection({
           </div>
         </div>
       )}
+
+      {/* Mandatory Explicit Confirmation Dialog before restoring/importing from Google Sheet */}
+      {confirmRestoreOpen && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="confirm-sheet-restore-title"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => setConfirmRestoreOpen(false)}
+        >
+          <div
+            className="w-full max-w-[360px] rounded-[28px] bg-m3-surface border border-m3-outline-variant/65 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3
+                id="confirm-sheet-restore-title"
+                className="font-display text-base font-extrabold text-m3-on-surface"
+              >
+                Import &amp; merge from Google Sheet?
+              </h3>
+              <p className="text-xs text-m3-on-surface-variant leading-relaxed">
+                This will read <span className="font-semibold text-m3-on-surface">Ledger</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Investments Log</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Debts Master</span>, and{' '}
+                <span className="font-semibold text-m3-on-surface">Debt Payments</span> from{' '}
+                <span className="font-semibold text-m3-on-surface">
+                  &ldquo;{sheetTitle || 'Nidhi Backup Sheet'}&rdquo;
+                </span>{' '}
+                and merge entries into Nidhi Cloud using Entry ID / Loan ID deduplication.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setConfirmRestoreOpen(false);
+                }}
+                className="flex-1 h-11 rounded-full bg-m3-surface-container text-m3-on-surface font-display text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestore()}
+                className="flex-1 h-11 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold cursor-pointer"
+              >
+                Import now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mandatory Explicit Confirmation Dialog before enabling automated Google Sheet updates */}
       {confirmEnableAutoOpen && (
         <div
@@ -492,10 +600,13 @@ export function GoogleSheetsBackupSection({
                 Enable automatic Google Sheets backup?
               </h3>
               <p className="text-xs text-m3-on-surface-variant leading-relaxed">
-                Whenever expenses, categories, or settings change, Nidhi will automatically update the{' '}
+                Whenever expenses, investments, debts, or settings change, Nidhi will automatically update all 6 tabs (
                 <span className="font-semibold text-m3-on-surface">Ledger</span>,{' '}
-                <span className="font-semibold text-m3-on-surface">Activity Logs</span>, and{' '}
-                <span className="font-semibold text-m3-on-surface">Recurring &amp; Homes</span> tabs in{' '}
+                <span className="font-semibold text-m3-on-surface">Activity Logs</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Recurring &amp; Homes</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Investments Log</span>,{' '}
+                <span className="font-semibold text-m3-on-surface">Debts Master</span>, and{' '}
+                <span className="font-semibold text-m3-on-surface">Debt Payments</span>) in{' '}
                 <span className="font-semibold text-m3-on-surface">
                   &ldquo;{sheetTitle || 'Nidhi Backup Sheet'}&rdquo;
                 </span>

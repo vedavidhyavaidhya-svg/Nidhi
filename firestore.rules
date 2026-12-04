@@ -285,6 +285,120 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidInvestment(data, ledgerId, investmentId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'authorUid', 'date', 'time', 'home', 'investor',
+          'action', 'assetClass', 'schemeName', 'folioPlatform', 'amount',
+          'sipDay', 'maturityDate', 'interestRate', 'loggedBy', 'note',
+          'source', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'authorUid', 'date', 'time', 'home', 'investor',
+          'action', 'assetClass', 'schemeName', 'folioPlatform', 'amount',
+          'sipDay', 'maturityDate', 'interestRate', 'loggedBy', 'note',
+          'source', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == investmentId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && isValidDateString(data.date)
+        && data.time is string && data.time.size() >= 1 && data.time.size() <= 20
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 40
+        && data.investor is string && data.investor.size() >= 1 && data.investor.size() <= 80
+        && data.action in ['Buy / Lump Sum', 'SIP Installment', 'Redeem / Withdraw', 'Update Value']
+        && data.assetClass in [
+          'Mutual Fund (Index/Equity)', 'Indian Stocks', 'Fixed Deposit (FD)',
+          'Recurring Deposit (RD)', 'PPF / EPF / NPS', 'Gold / SGB', 'Other'
+        ]
+        && data.schemeName is string && data.schemeName.size() >= 1 && data.schemeName.size() <= 120
+        && data.folioPlatform is string && data.folioPlatform.size() <= 80
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && data.sipDay is number && data.sipDay >= 0 && data.sipDay <= 31
+        && data.maturityDate is string && (data.maturityDate == '' || isValidDateString(data.maturityDate))
+        && data.interestRate is number && data.interestRate >= 0 && data.interestRate <= 100
+        && data.loggedBy is string && data.loggedBy.size() >= 1 && data.loggedBy.size() <= 80
+        && data.note is string && data.note.size() <= 200
+        && data.source in ['Manual', 'SIP Auto', 'Sheet Sync']
+        && data.createdAtClient is string && data.createdAtClient.size() >= 1 && data.createdAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDebt(data, ledgerId, loanId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'authorUid', 'loanName', 'debtType', 'lender',
+          'home', 'borrower', 'originalPrincipal', 'currentOutstanding',
+          'interestRate', 'monthlyEmi', 'emiDay', 'startDate', 'tenureMonths',
+          'status', 'note', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'authorUid', 'loanName', 'debtType', 'lender',
+          'home', 'borrower', 'originalPrincipal', 'currentOutstanding',
+          'interestRate', 'monthlyEmi', 'emiDay', 'startDate', 'tenureMonths',
+          'status', 'note', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == loanId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && data.loanName is string && data.loanName.size() >= 1 && data.loanName.size() <= 100
+        && data.debtType in [
+          'Home Loan', 'Vehicle Loan', 'Personal Loan',
+          'Credit Card EMI', 'Gold Loan', 'Informal / Hand Loan'
+        ]
+        && data.lender is string && data.lender.size() >= 1 && data.lender.size() <= 80
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 40
+        && data.borrower is string && data.borrower.size() >= 1 && data.borrower.size() <= 80
+        && data.originalPrincipal is number && data.originalPrincipal > 0 && data.originalPrincipal <= 1000000000
+        && data.currentOutstanding is number && data.currentOutstanding >= 0 && data.currentOutstanding <= 1000000000
+        && data.interestRate is number && data.interestRate >= 0 && data.interestRate <= 100
+        && data.monthlyEmi is number && data.monthlyEmi >= 0 && data.monthlyEmi <= 100000000
+        && data.emiDay is number && data.emiDay >= 1 && data.emiDay <= 31
+        && isValidDateString(data.startDate)
+        && data.tenureMonths is number && data.tenureMonths >= 0 && data.tenureMonths <= 600
+        && data.status in ['Active', 'Closed']
+        && data.note is string && data.note.size() <= 200
+        && data.createdAtClient is string && data.createdAtClient.size() >= 1 && data.createdAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDebtPayment(data, ledgerId, paymentId) {
+      return data.keys().hasAll([
+          'id', 'ledgerId', 'authorUid', 'date', 'time', 'loanId', 'loanName',
+          'home', 'paymentType', 'totalPaid', 'principalComponent',
+          'interestComponent', 'countAsExpense', 'linkedExpenseId',
+          'loggedBy', 'note', 'source', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ledgerId', 'authorUid', 'date', 'time', 'loanId', 'loanName',
+          'home', 'paymentType', 'totalPaid', 'principalComponent',
+          'interestComponent', 'countAsExpense', 'linkedExpenseId',
+          'loggedBy', 'note', 'source', 'createdAtClient', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == paymentId && isValidId(data.id)
+        && data.ledgerId is string && data.ledgerId == ledgerId && isValidId(data.ledgerId)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && isValidDateString(data.date)
+        && data.time is string && data.time.size() >= 1 && data.time.size() <= 20
+        && data.loanId is string && isValidId(data.loanId)
+        && data.loanName is string && data.loanName.size() >= 1 && data.loanName.size() <= 100
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 40
+        && data.paymentType in [
+          'Regular EMI', 'Extra Prepayment (Principal)', 'Part-Settlement', 'Full Closure'
+        ]
+        && data.totalPaid is number && data.totalPaid > 0 && data.totalPaid <= 1000000000
+        && data.principalComponent is number && data.principalComponent >= 0 && data.principalComponent <= 1000000000
+        && data.interestComponent is number && data.interestComponent >= 0 && data.interestComponent <= 1000000000
+        && data.countAsExpense is bool
+        && data.linkedExpenseId is string && data.linkedExpenseId.size() <= 128
+        && data.loggedBy is string && data.loggedBy.size() >= 1 && data.loggedBy.size() <= 80
+        && data.note is string && data.note.size() <= 200
+        && data.source in ['Manual', 'Sheet Sync']
+        && data.createdAtClient is string && data.createdAtClient.size() >= 1 && data.createdAtClient.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ---------------------------------------------------------
     // Collection 1: Private User PII & Preferences (Pillar 6)
     // ---------------------------------------------------------
@@ -658,6 +772,138 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(ledgerId)
           && isValidId(logId)
+          && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4e: Investments Log (STRICTLY Admin-Only)
+      // -------------------------------------------------------
+      match /investments/{investmentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(investmentId)
+          && isAdmin();
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || resource.data.authorUid == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(investmentId)
+          && isValidInvestment(incoming(), ledgerId, investmentId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin();
+
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(investmentId)
+          && isValidInvestment(incoming(), ledgerId, investmentId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'time', 'home', 'investor', 'action', 'assetClass',
+            'schemeName', 'folioPlatform', 'amount', 'sipDay', 'maturityDate',
+            'interestRate', 'note', 'source', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(investmentId)
+          && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4f: Debts Master (STRICTLY Admin-Only)
+      // -------------------------------------------------------
+      match /debts/{loanId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(loanId)
+          && isAdmin();
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || resource.data.authorUid == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(loanId)
+          && isValidDebt(incoming(), ledgerId, loanId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin();
+
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(loanId)
+          && isValidDebt(incoming(), ledgerId, loanId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'loanName', 'debtType', 'lender', 'home', 'borrower',
+            'originalPrincipal', 'currentOutstanding', 'interestRate',
+            'monthlyEmi', 'emiDay', 'startDate', 'tenureMonths', 'status',
+            'note', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(loanId)
+          && isAdmin();
+      }
+
+      // -------------------------------------------------------
+      // Subcollection 4g: Debt Payments (STRICTLY Admin-Only)
+      // -------------------------------------------------------
+      match /debtPayments/{paymentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(paymentId)
+          && isAdmin();
+
+        allow list: if isVerifiedUser()
+          && (isBootstrapAdmin() || resource.data.authorUid == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(paymentId)
+          && isValidDebtPayment(incoming(), ledgerId, paymentId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/ledgers/$(ledgerId)/debts/$(incoming().loanId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(paymentId)
+          && isValidDebtPayment(incoming(), ledgerId, paymentId)
+          && incoming().id == existing().id
+          && incoming().ledgerId == existing().ledgerId
+          && incoming().authorUid == existing().authorUid
+          && incoming().loanId == existing().loanId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'time', 'loanName', 'home', 'paymentType', 'totalPaid',
+            'principalComponent', 'interestComponent', 'countAsExpense',
+            'linkedExpenseId', 'note', 'source', 'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(paymentId)
           && isAdmin();
       }
     }

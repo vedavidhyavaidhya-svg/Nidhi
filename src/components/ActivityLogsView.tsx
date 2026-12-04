@@ -1,11 +1,16 @@
 import { Download, History, Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { ActivityActionType, ActivityLogEntry } from '../types/expense';
+import {
+  ADMIN_ONLY_ACTIVITY_ACTIONS,
+  type ActivityActionType,
+  type ActivityLogEntry,
+} from '../types/expense';
 import { exportLogsToCSV, formatDateTime12Hour } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 
 interface ActivityLogsViewProps {
   logs: ActivityLogEntry[];
+  isAdmin?: boolean;
 }
 
 type LogGroupFilter = 'all' | 'entries' | 'deletions' | 'settings' | 'backup';
@@ -15,6 +20,10 @@ const ENTRY_ACTIONS: Set<ActivityActionType> = new Set([
   'expense_updated',
   'expense_restored',
   'recurring_auto_logged',
+  'investment_created',
+  'debt_created',
+  'debt_updated',
+  'debt_payment_logged',
 ]);
 
 const DELETE_ACTIONS: Set<ActivityActionType> = new Set([
@@ -23,6 +32,8 @@ const DELETE_ACTIONS: Set<ActivityActionType> = new Set([
   'delete_approved',
   'delete_rejected',
   'ledger_cleared',
+  'investment_deleted',
+  'debt_deleted',
 ]);
 
 const BACKUP_ACTIONS: Set<ActivityActionType> = new Set([
@@ -31,6 +42,7 @@ const BACKUP_ACTIONS: Set<ActivityActionType> = new Set([
   'json_restored',
   'sheet_linked',
   'sheet_backed_up',
+  'sheet_restored',
   'google_signed_in',
   'google_signed_out',
 ]);
@@ -51,13 +63,14 @@ const GROUP_OPTIONS: Array<{ id: LogGroupFilter; label: string }> = [
   { id: 'backup', label: 'Backups' },
 ];
 
-export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
+export function ActivityLogsView({ logs, isAdmin = false }: ActivityLogsViewProps) {
   const [groupFilter, setGroupFilter] = useState<LogGroupFilter>('all');
   const [query, setQuery] = useState('');
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return logs.filter((entry) => {
+      if (!isAdmin && ADMIN_ONLY_ACTIVITY_ACTIONS.has(entry.action)) return false;
       if (!matchesGroup(entry.action, groupFilter)) return false;
       if (q) {
         const ts = formatDateTime12Hour(entry.timestamp);
@@ -66,7 +79,7 @@ export function ActivityLogsView({ logs }: ActivityLogsViewProps) {
       }
       return true;
     });
-  }, [logs, groupFilter, query]);
+  }, [logs, isAdmin, groupFilter, query]);
 
   return (
     <div className="space-y-3">

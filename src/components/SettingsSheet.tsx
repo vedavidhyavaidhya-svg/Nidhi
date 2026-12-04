@@ -74,6 +74,9 @@ interface SettingsSheetProps {
   isAutoBackingUpSheet: boolean;
   expenseCount: number;
   logCount: number;
+  investmentCount: number;
+  debtCount: number;
+  debtPaymentCount: number;
   googleUser: User;
   hasGoogleToken: boolean;
   isSigningInGoogle: boolean;
@@ -103,6 +106,7 @@ interface SettingsSheetProps {
   onLinkGoogleSheet: (spreadsheetId: string) => Promise<LinkedSpreadsheetInfo | null>;
   onUnlinkGoogleSheet: () => void;
   onBackupToGoogleSheet: () => Promise<boolean>;
+  onRestoreFromGoogleSheet: () => Promise<string | null>;
   onExportCSV: () => void;
   onBackupJSON: () => void;
   onRestoreJSON: (jsonText: string) => void;
@@ -133,6 +137,9 @@ export function SettingsSheet({
   isAutoBackingUpSheet,
   expenseCount,
   logCount,
+  investmentCount,
+  debtCount,
+  debtPaymentCount,
   googleUser,
   hasGoogleToken,
   isSigningInGoogle,
@@ -158,6 +165,7 @@ export function SettingsSheet({
   onLinkGoogleSheet,
   onUnlinkGoogleSheet,
   onBackupToGoogleSheet,
+  onRestoreFromGoogleSheet,
   onExportCSV,
   onBackupJSON,
   onRestoreJSON,
@@ -882,6 +890,9 @@ export function SettingsSheet({
                 isAutoBackingUp={isAutoBackingUpSheet}
                 expenseCount={expenseCount}
                 logCount={logCount}
+                investmentCount={investmentCount}
+                debtCount={debtCount}
+                debtPaymentCount={debtPaymentCount}
                 onSignIn={onGoogleSignInForSheets}
                 onSignOut={onSignOutApp}
                 onToggleAutoBackup={onToggleAutoSheetBackup}
@@ -889,6 +900,7 @@ export function SettingsSheet({
                 onLinkExistingSheet={onLinkGoogleSheet}
                 onUnlinkSheet={onUnlinkGoogleSheet}
                 onBackupToSheet={onBackupToGoogleSheet}
+                onRestoreFromSheet={onRestoreFromGoogleSheet}
               />
             </>
           ) : (

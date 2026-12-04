@@ -36,6 +36,7 @@ import {
   type Household,
   type PaymentMode,
 } from '../types/expense';
+import { useBackHandler } from '../utils/backNavigation';
 import { resolveSubCategoriesForCategory } from '../utils/categories';
 import type { CloudMember } from '../utils/cloudSync';
 import {
@@ -161,6 +162,23 @@ export function LedgerModule({
   const [activeTab, setActiveTab] = useState<LedgerTab>('transactions');
   const [editingRecord, setEditingRecord] = useState<ExpenseRecord | null>(null);
   const [requestDeleteTarget, setRequestDeleteTarget] = useState<ExpenseRecord | null>(null);
+
+  useBackHandler(activeTab !== 'transactions', () => {
+    triggerHaptic('stepBack');
+    setActiveTab('transactions');
+  });
+  useBackHandler(dateRangeOpen, () => {
+    triggerHaptic('stepBack');
+    setDateRangeOpen(false);
+  });
+  useBackHandler(Boolean(editingRecord), () => {
+    triggerHaptic('stepBack');
+    setEditingRecord(null);
+  });
+  useBackHandler(Boolean(requestDeleteTarget), () => {
+    triggerHaptic('stepBack');
+    setRequestDeleteTarget(null);
+  });
 
   const todayStr = getLocalDateString();
   const isAdmin = settings.activeRole === 'admin';
@@ -799,7 +817,7 @@ export function LedgerModule({
         </div>
 
         {activeTab === 'logs' ? (
-          <ActivityLogsView logs={activityLogs} />
+          <ActivityLogsView logs={activityLogs} isAdmin={isAdmin} />
         ) : activeTab === 'summaryTrends' ? (
           <LedgerSummaryAndTrends
             expenses={expenses}

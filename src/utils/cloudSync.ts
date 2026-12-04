@@ -25,22 +25,38 @@ import {
 } from '../firebase';
 import { CATALOG_MANAGED_KEY } from './categories';
 import {
+  DEBT_PAYMENT_TYPES,
+  DEBT_TYPES,
   DEFAULT_HOMES,
+  INVESTMENT_ACTIONS,
+  INVESTMENT_ASSET_CLASSES,
   PAYMENT_MODES,
   type ActivityLogEntry,
   type AppSettings,
+  type DebtPaymentRecord,
+  type DebtPaymentType,
+  type DebtRecord,
+  type DebtType,
   type DeleteRequest,
   type ExpenseRecord,
   type HomeConfig,
+  type InvestmentAction,
+  type InvestmentAssetClass,
+  type InvestmentRecord,
   type PaymentMode,
   type RecurringExpenseRule,
   type ThemeMode,
   type UserRole,
 } from '../types/expense';
 import { getDefaultCycleEndDate, getDefaultCycleStartDate, getLocalDateString } from './finance';
+import { getCurrentTime12Hour } from './portfolioMath';
 import type { CustomSubCategoryMap, LedgerBackupPayload } from './storage';
 
 const VALID_PAYMENT_MODES = new Set<PaymentMode>(PAYMENT_MODES.map((p) => p.id));
+const VALID_INVESTMENT_ACTIONS = new Set<InvestmentAction>(INVESTMENT_ACTIONS);
+const VALID_INVESTMENT_CLASSES = new Set<InvestmentAssetClass>(INVESTMENT_ASSET_CLASSES);
+const VALID_DEBT_TYPES = new Set<DebtType>(DEBT_TYPES);
+const VALID_DEBT_PAYMENT_TYPES = new Set<DebtPaymentType>(DEBT_PAYMENT_TYPES);
 
 export interface CloudMember {
   uid: string;
@@ -1604,7 +1620,543 @@ export async function cloudRestoreFromBackup(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `ledgers/${PRIMARY_LEDGER_ID}/expenses`);
   }
+}
 
-  // Delete unused helper if not needed
-  void deleteDoc;
+// ---------------------------------------------------------------------------
+// Admin-Only Investments, Debts & Debt Payments Firestore Sync
+// ---------------------------------------------------------------------------
+function sanitizeInvestmentAction(val: unknown): InvestmentAction {
+  return typeof val === 'string' && VALID_INVESTMENT_ACTIONS.has(val as InvestmentAction)
+    ? (val as InvestmentAction)
+    : 'Buy / Lump Sum';
+}
+
+function sanitizeInvestmentAssetClass(val: unknown): InvestmentAssetClass {
+  return typeof val === 'string' && VALID_INVESTMENT_CLASSES.has(val as InvestmentAssetClass)
+    ? (val as InvestmentAssetClass)
+    : 'Other';
+}
+
+function sanitizeInvestmentSource(val: unknown): InvestmentRecord['source'] {
+  if (val === 'SIP Auto' || val === 'Sheet Sync') return val;
+  return 'Manual';
+}
+
+function sanitizeDebtType(val: unknown): DebtType {
+  return typeof val === 'string' && VALID_DEBT_TYPES.has(val as DebtType)
+    ? (val as DebtType)
+    : 'Personal Loan';
+}
+
+function sanitizeDebtPaymentType(val: unknown): DebtPaymentType {
+  return typeof val === 'string' && VALID_DEBT_PAYMENT_TYPES.has(val as DebtPaymentType)
+    ? (val as DebtPaymentType)
+    : 'Regular EMI';
+}
+
+function sanitizeDebtPaymentSource(val: unknown): DebtPaymentRecord['source'] {
+  return val === 'Sheet Sync' ? 'Sheet Sync' : 'Manual';
+}
+
+function buildInvestmentDocPayload(record: InvestmentRecord, authorUid: string) {
+  const safeId = sanitizeId(record.id, 'inv');
+  const maturity =
+    record.maturityDate && /^\d{4}-\d{2}-\d{2}$/.test(record.maturityDate)
+      ? record.maturityDate
+      : '';
+  return {
+    safeId,
+    data: {
+      id: safeId,
+      ledgerId: PRIMARY_LEDGER_ID,
+      authorUid,
+      date: sanitizeDate(record.date),
+      time: sanitizeNonEmpty(record.time || getCurrentTime12Hour(), 20, '12-00-00 PM'),
+      home: sanitizeNonEmpty(record.home, 40, 'JKB'),
+      investor: sanitizeNonEmpty(record.investor, 80, 'Prabhushankar MS'),
+      action: sanitizeInvestmentAction(record.action),
+      assetClass: sanitizeInvestmentAssetClass(record.assetClass),
+      schemeName: sanitizeNonEmpty(record.schemeName, 120, 'Untitled Scheme'),
+      folioPlatform: sanitizeString(record.folioPlatform, 80),
+      amount: Math.min(1_000_000_000, Math.max(0, Math.round((Number(record.amount) || 0) * 100) / 100)),
+      sipDay:
+        typeof record.sipDay === 'number' && record.sipDay >= 1 && record.sipDay <= 31
+          ? Math.round(record.sipDay)
+          : 0,
+      maturityDate: maturity,
+      interestRate:
+        typeof record.interestRate === 'number' && Number.isFinite(record.interestRate)
+          ? Math.min(100, Math.max(0, Math.round(record.interestRate * 100) / 100))
+          : 0,
+      loggedBy: sanitizeNonEmpty(record.loggedBy, 80, 'Admin'),
+      note: sanitizeString(record.note, 200),
+      source: sanitizeInvestmentSource(record.source),
+      createdAtClient: sanitizeNonEmpty(record.createdAt, 40, new Date().toISOString()),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+  };
+}
+
+function buildDebtDocPayload(record: DebtRecord, authorUid: string) {
+  const safeId = sanitizeId(record.id, 'loan');
+  const orig = Math.min(
+    1_000_000_000,
+    Math.max(1, Math.round((Number(record.originalPrincipal) || 1) * 100) / 100)
+  );
+  const outstanding = Math.min(
+    1_000_000_000,
+    Math.max(0, Math.round((Number(record.currentOutstanding) || 0) * 100) / 100)
+  );
+  const status: DebtRecord['status'] =
+    outstanding <= 0 || record.status === 'Closed' ? 'Closed' : 'Active';
+
+  return {
+    safeId,
+    data: {
+      id: safeId,
+      ledgerId: PRIMARY_LEDGER_ID,
+      authorUid,
+      loanName: sanitizeNonEmpty(record.loanName, 100, 'Loan'),
+      debtType: sanitizeDebtType(record.debtType),
+      lender: sanitizeNonEmpty(record.lender, 80, 'Bank'),
+      home: sanitizeNonEmpty(record.home, 40, 'JKB'),
+      borrower: sanitizeNonEmpty(record.borrower, 80, 'Prabhushankar MS'),
+      originalPrincipal: orig,
+      currentOutstanding: outstanding,
+      interestRate: Math.min(100, Math.max(0, Math.round((Number(record.interestRate) || 0) * 100) / 100)),
+      monthlyEmi: Math.min(100_000_000, Math.max(0, Math.round((Number(record.monthlyEmi) || 0) * 100) / 100)),
+      emiDay: Math.min(31, Math.max(1, Math.round(Number(record.emiDay) || 1))),
+      startDate: sanitizeDate(record.startDate),
+      tenureMonths: Math.min(600, Math.max(0, Math.round(Number(record.tenureMonths) || 0))),
+      status,
+      note: sanitizeString(record.note, 200),
+      createdAtClient: sanitizeNonEmpty(record.createdAt, 40, new Date().toISOString()),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+  };
+}
+
+function buildDebtPaymentDocPayload(record: DebtPaymentRecord, authorUid: string) {
+  const safeId = sanitizeId(record.id, 'dpay');
+  const safeLoanId = sanitizeId(record.loanId, 'loan');
+  return {
+    safeId,
+    data: {
+      id: safeId,
+      ledgerId: PRIMARY_LEDGER_ID,
+      authorUid,
+      date: sanitizeDate(record.date),
+      time: sanitizeNonEmpty(record.time || getCurrentTime12Hour(), 20, '12-00-00 PM'),
+      loanId: safeLoanId,
+      loanName: sanitizeNonEmpty(record.loanName, 100, 'Loan'),
+      home: sanitizeNonEmpty(record.home, 40, 'JKB'),
+      paymentType: sanitizeDebtPaymentType(record.paymentType),
+      totalPaid: Math.min(1_000_000_000, Math.max(0.01, Math.round((Number(record.totalPaid) || 0.01) * 100) / 100)),
+      principalComponent: Math.min(
+        1_000_000_000,
+        Math.max(0, Math.round((Number(record.principalComponent) || 0) * 100) / 100)
+      ),
+      interestComponent: Math.min(
+        1_000_000_000,
+        Math.max(0, Math.round((Number(record.interestComponent) || 0) * 100) / 100)
+      ),
+      countAsExpense: Boolean(record.countAsExpense),
+      linkedExpenseId: sanitizeString(record.linkedExpenseId || '', 128),
+      loggedBy: sanitizeNonEmpty(record.loggedBy, 80, 'Admin'),
+      note: sanitizeString(record.note, 200),
+      source: sanitizeDebtPaymentSource(record.source),
+      createdAtClient: sanitizeNonEmpty(record.createdAt, 40, new Date().toISOString()),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
+  };
+}
+
+export function subscribeToInvestments(
+  uid: string,
+  isBootstrapAdmin: boolean,
+  onData: (items: InvestmentRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/investments`;
+  const colRef = collection(db, 'ledgers', PRIMARY_LEDGER_ID, 'investments');
+  const q = isBootstrapAdmin ? colRef : query(colRef, where('authorUid', '==', uid));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: InvestmentRecord[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const sipDayNum = Number(data.sipDay) || 0;
+          const rateNum = Number(data.interestRate) || 0;
+          return {
+            id: d.id,
+            date: sanitizeDate(data.date),
+            time: typeof data.time === 'string' && data.time ? data.time : '12-00-00 PM',
+            home: typeof data.home === 'string' ? data.home : 'JKB',
+            investor: typeof data.investor === 'string' ? data.investor : 'Prabhushankar MS',
+            action: sanitizeInvestmentAction(data.action),
+            assetClass: sanitizeInvestmentAssetClass(data.assetClass),
+            schemeName: typeof data.schemeName === 'string' ? data.schemeName : 'Scheme',
+            folioPlatform: typeof data.folioPlatform === 'string' ? data.folioPlatform : '',
+            amount: Number(data.amount) || 0,
+            ...(sipDayNum >= 1 && sipDayNum <= 31 ? { sipDay: sipDayNum } : {}),
+            ...(typeof data.maturityDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.maturityDate)
+              ? { maturityDate: data.maturityDate }
+              : {}),
+            ...(rateNum > 0 ? { interestRate: rateNum } : {}),
+            loggedBy: typeof data.loggedBy === 'string' ? data.loggedBy : 'Admin',
+            note: typeof data.note === 'string' ? data.note : '',
+            source: sanitizeInvestmentSource(data.source),
+            createdAt:
+              typeof data.createdAtClient === 'string' && data.createdAtClient
+                ? data.createdAtClient
+                : timestampToIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeToDebts(
+  uid: string,
+  isBootstrapAdmin: boolean,
+  onData: (items: DebtRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debts`;
+  const colRef = collection(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts');
+  const q = isBootstrapAdmin ? colRef : query(colRef, where('authorUid', '==', uid));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DebtRecord[] = snap.docs
+        .map((d): DebtRecord => {
+          const data = d.data();
+          const outstanding = Math.max(0, Number(data.currentOutstanding) || 0);
+          return {
+            id: d.id,
+            loanName: typeof data.loanName === 'string' ? data.loanName : 'Loan',
+            debtType: sanitizeDebtType(data.debtType),
+            lender: typeof data.lender === 'string' ? data.lender : 'Lender',
+            home: typeof data.home === 'string' ? data.home : 'JKB',
+            borrower: typeof data.borrower === 'string' ? data.borrower : 'Prabhushankar MS',
+            originalPrincipal: Math.max(1, Number(data.originalPrincipal) || 1),
+            currentOutstanding: outstanding,
+            interestRate: Math.max(0, Number(data.interestRate) || 0),
+            monthlyEmi: Math.max(0, Number(data.monthlyEmi) || 0),
+            emiDay: Math.min(31, Math.max(1, Math.round(Number(data.emiDay) || 1))),
+            startDate: sanitizeDate(data.startDate),
+            tenureMonths: Math.max(0, Math.round(Number(data.tenureMonths) || 0)),
+            status: data.status === 'Closed' || outstanding <= 0 ? 'Closed' : 'Active',
+            note: typeof data.note === 'string' ? data.note : '',
+            createdAt:
+              typeof data.createdAtClient === 'string' && data.createdAtClient
+                ? data.createdAtClient
+                : timestampToIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.currentOutstanding - a.currentOutstanding);
+
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeToDebtPayments(
+  uid: string,
+  isBootstrapAdmin: boolean,
+  onData: (items: DebtPaymentRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debtPayments`;
+  const colRef = collection(db, 'ledgers', PRIMARY_LEDGER_ID, 'debtPayments');
+  const q = isBootstrapAdmin ? colRef : query(colRef, where('authorUid', '==', uid));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: DebtPaymentRecord[] = snap.docs
+        .map((d): DebtPaymentRecord => {
+          const data = d.data();
+          return {
+            id: d.id,
+            date: sanitizeDate(data.date),
+            time: typeof data.time === 'string' && data.time ? data.time : '12-00-00 PM',
+            loanId: typeof data.loanId === 'string' ? data.loanId : '',
+            loanName: typeof data.loanName === 'string' ? data.loanName : 'Loan',
+            home: typeof data.home === 'string' ? data.home : 'JKB',
+            paymentType: sanitizeDebtPaymentType(data.paymentType),
+            totalPaid: Number(data.totalPaid) || 0,
+            principalComponent: Number(data.principalComponent) || 0,
+            interestComponent: Number(data.interestComponent) || 0,
+            countAsExpense: Boolean(data.countAsExpense),
+            ...(typeof data.linkedExpenseId === 'string' && data.linkedExpenseId
+              ? { linkedExpenseId: data.linkedExpenseId }
+              : {}),
+            loggedBy: typeof data.loggedBy === 'string' ? data.loggedBy : 'Admin',
+            note: typeof data.note === 'string' ? data.note : '',
+            source: sanitizeDebtPaymentSource(data.source),
+            createdAt:
+              typeof data.createdAtClient === 'string' && data.createdAtClient
+                ? data.createdAtClient
+                : timestampToIso(data.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function cloudCreateInvestment(
+  record: InvestmentRecord,
+  authorUid: string
+): Promise<void> {
+  const { safeId, data } = buildInvestmentDocPayload(record, authorUid);
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/investments/${safeId}`;
+  try {
+    await setDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'investments', safeId), data);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function cloudDeleteInvestment(investmentId: string): Promise<void> {
+  const safeId = sanitizeId(investmentId, 'inv');
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/investments/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'investments', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function cloudCreateDebt(record: DebtRecord, authorUid: string): Promise<void> {
+  const { safeId, data } = buildDebtDocPayload(record, authorUid);
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debts/${safeId}`;
+  try {
+    await setDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts', safeId), data);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function cloudUpdateDebt(record: DebtRecord): Promise<void> {
+  const safeId = sanitizeId(record.id, 'loan');
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debts/${safeId}`;
+  const outstanding = Math.min(
+    1_000_000_000,
+    Math.max(0, Math.round((Number(record.currentOutstanding) || 0) * 100) / 100)
+  );
+  const status: DebtRecord['status'] =
+    outstanding <= 0 || record.status === 'Closed' ? 'Closed' : 'Active';
+
+  try {
+    await updateDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts', safeId), {
+      loanName: sanitizeNonEmpty(record.loanName, 100, 'Loan'),
+      debtType: sanitizeDebtType(record.debtType),
+      lender: sanitizeNonEmpty(record.lender, 80, 'Bank'),
+      home: sanitizeNonEmpty(record.home, 40, 'JKB'),
+      borrower: sanitizeNonEmpty(record.borrower, 80, 'Prabhushankar MS'),
+      originalPrincipal: Math.min(
+        1_000_000_000,
+        Math.max(1, Math.round((Number(record.originalPrincipal) || 1) * 100) / 100)
+      ),
+      currentOutstanding: outstanding,
+      interestRate: Math.min(100, Math.max(0, Math.round((Number(record.interestRate) || 0) * 100) / 100)),
+      monthlyEmi: Math.min(100_000_000, Math.max(0, Math.round((Number(record.monthlyEmi) || 0) * 100) / 100)),
+      emiDay: Math.min(31, Math.max(1, Math.round(Number(record.emiDay) || 1))),
+      startDate: sanitizeDate(record.startDate),
+      tenureMonths: Math.min(600, Math.max(0, Math.round(Number(record.tenureMonths) || 0))),
+      status,
+      note: sanitizeString(record.note, 200),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cloudDeleteDebt(loanId: string): Promise<void> {
+  const safeId = sanitizeId(loanId, 'loan');
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debts/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Atomically logs a Debt Payment, reduces Current Outstanding (auto-closing at ₹0),
+ * and optionally writes a linked Expense row in Ledger under category "Debt / EMI".
+ */
+export async function cloudLogDebtPayment(
+  payment: DebtPaymentRecord,
+  updatedDebt: DebtRecord,
+  linkedExpense: ExpenseRecord | null,
+  authorUid: string,
+  memberUids: string[]
+): Promise<void> {
+  const { safeId: safePaymentId, data: paymentData } = buildDebtPaymentDocPayload(payment, authorUid);
+  const safeLoanId = sanitizeId(updatedDebt.id, 'loan');
+  const path = `ledgers/${PRIMARY_LEDGER_ID}/debtPayments/${safePaymentId}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debtPayments', safePaymentId), paymentData);
+
+    const nextOutstanding = Math.min(
+      1_000_000_000,
+      Math.max(0, Math.round((Number(updatedDebt.currentOutstanding) || 0) * 100) / 100)
+    );
+    const nextStatus: DebtRecord['status'] =
+      nextOutstanding <= 0 || updatedDebt.status === 'Closed' ? 'Closed' : 'Active';
+
+    batch.update(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts', safeLoanId), {
+      currentOutstanding: nextOutstanding,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (linkedExpense) {
+      const safeExpId = sanitizeId(linkedExpense.id, 'exp');
+      batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'expenses', safeExpId), {
+        id: safeExpId,
+        ledgerId: PRIMARY_LEDGER_ID,
+        authorUid,
+        memberUids: sanitizeMemberUids(memberUids, authorUid),
+        amount: Math.min(100_000_000, Math.max(0.01, Math.round(linkedExpense.amount * 100) / 100)),
+        category: sanitizeNonEmpty(linkedExpense.category, 40, 'Debt / EMI'),
+        subCategory: sanitizeNonEmpty(linkedExpense.subCategory, 60, 'Loan EMI'),
+        home: sanitizeNonEmpty(linkedExpense.home, 40, 'JKB'),
+        paymentMode: sanitizePaymentMode(linkedExpense.paymentMode),
+        date: sanitizeDate(linkedExpense.date),
+        logger: sanitizeNonEmpty(linkedExpense.logger, 80, 'Admin'),
+        note: sanitizeString(linkedExpense.note, 200),
+        recurringRuleId: '',
+        createdAtClient: sanitizeNonEmpty(linkedExpense.createdAt, 40, new Date().toISOString()),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Merges / upserts records imported from Google Sheets by Entry ID / Loan ID (Admin only for Investments & Debts).
+ */
+export async function cloudMergeImportedSheetData(payload: {
+  expenses: ExpenseRecord[];
+  investments: InvestmentRecord[];
+  debts: DebtRecord[];
+  debtPayments: DebtPaymentRecord[];
+  isAdmin: boolean;
+  authorUid: string;
+  memberUids: string[];
+}): Promise<void> {
+  const cleanMemberUids = sanitizeMemberUids(payload.memberUids, payload.authorUid);
+
+  try {
+    let batch = writeBatch(db);
+    let count = 0;
+    const flush = async () => {
+      if (count > 0) {
+        await batch.commit();
+        batch = writeBatch(db);
+        count = 0;
+      }
+    };
+
+    for (const exp of payload.expenses) {
+      if (!exp || exp.amount <= 0) continue;
+      const safeId = sanitizeId(exp.id, 'exp');
+      batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'expenses', safeId), {
+        id: safeId,
+        ledgerId: PRIMARY_LEDGER_ID,
+        authorUid: payload.authorUid,
+        memberUids: cleanMemberUids,
+        amount: Math.min(100_000_000, Math.max(0.01, Math.round(exp.amount * 100) / 100)),
+        category: sanitizeNonEmpty(exp.category, 40, 'Other'),
+        subCategory: sanitizeNonEmpty(exp.subCategory, 60, 'General'),
+        home: sanitizeNonEmpty(exp.home, 40, 'JKB'),
+        paymentMode: sanitizePaymentMode(exp.paymentMode),
+        date: sanitizeDate(exp.date),
+        logger: sanitizeNonEmpty(exp.logger, 80, 'User'),
+        note: sanitizeString(exp.note, 200),
+        recurringRuleId: sanitizeString(exp.recurringRuleId || '', 128),
+        createdAtClient: sanitizeNonEmpty(exp.createdAt, 40, new Date().toISOString()),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      count++;
+      if (count >= 350) await flush();
+    }
+
+    if (payload.isAdmin) {
+      for (const inv of payload.investments) {
+        const { safeId, data } = buildInvestmentDocPayload(inv, payload.authorUid);
+        batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'investments', safeId), data);
+        count++;
+        if (count >= 350) await flush();
+      }
+
+      const validLoanIds = new Set<string>();
+      for (const loan of payload.debts) {
+        const { safeId, data } = buildDebtDocPayload(loan, payload.authorUid);
+        validLoanIds.add(safeId);
+        batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debts', safeId), data);
+        count++;
+        if (count >= 350) await flush();
+      }
+      // Flush debts before debtPayments so existsAfter/exists always finds the parent loan
+      await flush();
+
+      for (const pay of payload.debtPayments) {
+        const { safeId, data } = buildDebtPaymentDocPayload(pay, payload.authorUid);
+        if (!validLoanIds.has(data.loanId)) continue;
+        batch.set(doc(db, 'ledgers', PRIMARY_LEDGER_ID, 'debtPayments', safeId), data);
+        count++;
+        if (count >= 350) await flush();
+      }
+    }
+
+    await flush();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `ledgers/${PRIMARY_LEDGER_ID}`);
+  }
 }

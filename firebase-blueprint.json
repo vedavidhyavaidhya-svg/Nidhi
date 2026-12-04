@@ -528,6 +528,182 @@
         "memberUids",
         "createdAt"
       ]
+    },
+    "InvestmentEntry": {
+      "title": "InvestmentEntry",
+      "description": "Admin-only investment ledger record synced with Investments Log tab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ledgerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "time": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "home": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "investor": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "action": {
+          "type": "string",
+          "enum": ["Buy / Lump Sum", "SIP Installment", "Redeem / Withdraw", "Update Value"]
+        },
+        "assetClass": {
+          "type": "string",
+          "enum": [
+            "Mutual Fund (Index/Equity)",
+            "Indian Stocks",
+            "Fixed Deposit (FD)",
+            "Recurring Deposit (RD)",
+            "PPF / EPF / NPS",
+            "Gold / SGB",
+            "Other"
+          ]
+        },
+        "schemeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "folioPlatform": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "sipDay": { "type": "number" },
+        "maturityDate": { "type": "string", "maxLength": 10 },
+        "interestRate": { "type": "number" },
+        "loggedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 200 },
+        "source": { "type": "string", "enum": ["Manual", "SIP Auto", "Sheet Sync"] },
+        "createdAtClient": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "authorUid",
+        "date",
+        "time",
+        "home",
+        "investor",
+        "action",
+        "assetClass",
+        "schemeName",
+        "folioPlatform",
+        "amount",
+        "sipDay",
+        "maturityDate",
+        "interestRate",
+        "loggedBy",
+        "note",
+        "source",
+        "createdAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DebtMaster": {
+      "title": "DebtMaster",
+      "description": "Admin-only loan/liability master record synced with Debts Master tab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ledgerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loanName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "debtType": {
+          "type": "string",
+          "enum": [
+            "Home Loan",
+            "Vehicle Loan",
+            "Personal Loan",
+            "Credit Card EMI",
+            "Gold Loan",
+            "Informal / Hand Loan"
+          ]
+        },
+        "lender": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "home": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "borrower": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "originalPrincipal": { "type": "number" },
+        "currentOutstanding": { "type": "number" },
+        "interestRate": { "type": "number" },
+        "monthlyEmi": { "type": "number" },
+        "emiDay": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "tenureMonths": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Closed"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAtClient": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "authorUid",
+        "loanName",
+        "debtType",
+        "lender",
+        "home",
+        "borrower",
+        "originalPrincipal",
+        "currentOutstanding",
+        "interestRate",
+        "monthlyEmi",
+        "emiDay",
+        "startDate",
+        "tenureMonths",
+        "status",
+        "note",
+        "createdAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DebtPayment": {
+      "title": "DebtPayment",
+      "description": "Admin-only debt EMI or prepayment entry synced with Debt Payments tab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ledgerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "time": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "loanId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loanName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "home": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "paymentType": {
+          "type": "string",
+          "enum": ["Regular EMI", "Extra Prepayment (Principal)", "Part-Settlement", "Full Closure"]
+        },
+        "totalPaid": { "type": "number" },
+        "principalComponent": { "type": "number" },
+        "interestComponent": { "type": "number" },
+        "countAsExpense": { "type": "boolean" },
+        "linkedExpenseId": { "type": "string", "maxLength": 128 },
+        "loggedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 200 },
+        "source": { "type": "string", "enum": ["Manual", "Sheet Sync"] },
+        "createdAtClient": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ledgerId",
+        "authorUid",
+        "date",
+        "time",
+        "loanId",
+        "loanName",
+        "home",
+        "paymentType",
+        "totalPaid",
+        "principalComponent",
+        "interestComponent",
+        "countAsExpense",
+        "linkedExpenseId",
+        "loggedBy",
+        "note",
+        "source",
+        "createdAtClient",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -566,6 +742,18 @@
     "/ledgers/{ledgerId}/activityLogs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLogEntry" },
       "description": "Immutable append-only activity logs for all Nidhi actions."
+    },
+    "/ledgers/{ledgerId}/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/InvestmentEntry" },
+      "description": "Strictly Admin-only investment portfolio transaction log."
+    },
+    "/ledgers/{ledgerId}/debts/{loanId}": {
+      "schema": { "$ref": "#/entities/DebtMaster" },
+      "description": "Strictly Admin-only loans and liabilities master records."
+    },
+    "/ledgers/{ledgerId}/debtPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/DebtPayment" },
+      "description": "Strictly Admin-only EMI and debt prepayment logs."
     }
   }
 }

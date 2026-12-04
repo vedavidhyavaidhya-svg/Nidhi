@@ -14,11 +14,146 @@ export type PaymentMode = 'UPI' | 'Cash' | 'Credit Card' | 'Debit / Bank';
 
 export type WizardStep = 1 | 2 | 3 | 4 | 5 | 6;
 
-export type AppModule = 'entry' | 'ledger' | 'investments';
+export type AppModule = 'entry' | 'ledger' | 'investments' | 'debts';
 
 export type ThemeMode = 'light' | 'dark';
 
 export type UserRole = 'admin' | 'contributor';
+
+export type InvestmentAction =
+  | 'Buy / Lump Sum'
+  | 'SIP Installment'
+  | 'Redeem / Withdraw'
+  | 'Update Value';
+
+export type InvestmentAssetClass =
+  | 'Mutual Fund (Index/Equity)'
+  | 'Indian Stocks'
+  | 'Fixed Deposit (FD)'
+  | 'Recurring Deposit (RD)'
+  | 'PPF / EPF / NPS'
+  | 'Gold / SGB'
+  | 'Other';
+
+export const INVESTMENT_ACTIONS: InvestmentAction[] = [
+  'Buy / Lump Sum',
+  'SIP Installment',
+  'Redeem / Withdraw',
+  'Update Value',
+];
+
+export const INVESTMENT_ASSET_CLASSES: InvestmentAssetClass[] = [
+  'Mutual Fund (Index/Equity)',
+  'Indian Stocks',
+  'Fixed Deposit (FD)',
+  'Recurring Deposit (RD)',
+  'PPF / EPF / NPS',
+  'Gold / SGB',
+  'Other',
+];
+
+export const INVESTMENT_INVESTORS: string[] = [
+  'Prabhushankar MS',
+  'Sivagamasundari',
+  'M K Sreedharan',
+  'Nagalakshmi',
+];
+
+export interface InvestmentRecord {
+  id: string; // UUID Entry ID
+  date: string; // YYYY-MM-DD (exported as DD-MM-YYYY)
+  time: string; // HH-MM-SS AM/PM
+  home: Household;
+  investor: string;
+  action: InvestmentAction;
+  assetClass: InvestmentAssetClass;
+  schemeName: string;
+  folioPlatform: string;
+  amount: number;
+  sipDay?: number; // 1–31 when Monthly SIP
+  maturityDate?: string; // YYYY-MM-DD (exported as DD-MM-YYYY)
+  interestRate?: number; // % p.a.
+  loggedBy: string;
+  note: string;
+  source: 'Manual' | 'SIP Auto' | 'Sheet Sync';
+  createdAt: string; // ISO timestamp
+}
+
+export type DebtType =
+  | 'Home Loan'
+  | 'Vehicle Loan'
+  | 'Personal Loan'
+  | 'Credit Card EMI'
+  | 'Gold Loan'
+  | 'Informal / Hand Loan';
+
+export type DebtStatus = 'Active' | 'Closed';
+
+export type DebtPaymentType =
+  | 'Regular EMI'
+  | 'Extra Prepayment (Principal)'
+  | 'Part-Settlement'
+  | 'Full Closure';
+
+export const DEBT_TYPES: DebtType[] = [
+  'Home Loan',
+  'Vehicle Loan',
+  'Personal Loan',
+  'Credit Card EMI',
+  'Gold Loan',
+  'Informal / Hand Loan',
+];
+
+export const DEBT_BORROWERS: string[] = [
+  'Prabhushankar MS',
+  'Sivagamasundari',
+  'Joint',
+];
+
+export const DEBT_PAYMENT_TYPES: DebtPaymentType[] = [
+  'Regular EMI',
+  'Extra Prepayment (Principal)',
+  'Part-Settlement',
+  'Full Closure',
+];
+
+export interface DebtRecord {
+  id: string; // UUID Loan ID
+  loanName: string;
+  debtType: DebtType;
+  lender: string;
+  home: Household;
+  borrower: string;
+  originalPrincipal: number;
+  currentOutstanding: number;
+  interestRate: number; // allows 0 for interest-free hand loans
+  monthlyEmi: number;
+  emiDay: number; // 1–31
+  startDate: string; // YYYY-MM-DD (exported as DD-MM-YYYY)
+  tenureMonths: number;
+  status: DebtStatus;
+  note: string;
+  createdAt: string; // ISO timestamp
+}
+
+export interface DebtPaymentRecord {
+  id: string; // UUID Entry ID
+  date: string; // YYYY-MM-DD (exported as DD-MM-YYYY)
+  time: string; // HH-MM-SS AM/PM
+  loanId: string;
+  loanName: string;
+  home: Household;
+  paymentType: DebtPaymentType;
+  totalPaid: number;
+  principalComponent: number;
+  interestComponent: number;
+  countAsExpense: boolean;
+  linkedExpenseId?: string;
+  loggedBy: string;
+  note: string;
+  source: 'Manual' | 'Sheet Sync';
+  createdAt: string; // ISO timestamp
+}
 
 export interface ExpenseRecord {
   id: string;
@@ -101,12 +236,28 @@ export type ActivityActionType =
   | 'ledger_cleared'
   | 'sheet_linked'
   | 'sheet_backed_up'
+  | 'sheet_restored'
   | 'google_signed_in'
   | 'google_signed_out'
   | 'member_invited'
   | 'invite_revoked'
   | 'member_removed'
-  | 'member_joined';
+  | 'member_joined'
+  | 'investment_created'
+  | 'investment_deleted'
+  | 'debt_created'
+  | 'debt_updated'
+  | 'debt_deleted'
+  | 'debt_payment_logged';
+
+export const ADMIN_ONLY_ACTIVITY_ACTIONS: ReadonlySet<ActivityActionType> = new Set<ActivityActionType>([
+  'investment_created',
+  'investment_deleted',
+  'debt_created',
+  'debt_updated',
+  'debt_deleted',
+  'debt_payment_logged',
+]);
 
 export interface ActivityLogEntry {
   id: string;
