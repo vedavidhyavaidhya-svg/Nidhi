@@ -34,15 +34,24 @@ export function formatDateDDMMYYYY(dateStr: string): string {
 }
 
 /**
- * Formats a Date or ISO timestamp strictly as DD-MM-YYYY HH-MM-SS AM/PM (12-hour format).
+ * Formats a Date or ISO timestamp strictly as DD-MM-YYYY.
  */
-export function formatDateTime12Hour(input: Date | string): string {
+export function formatTimestampDateDDMMYYYY(input: Date | string): string {
   const d = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(d.getTime())) return String(input);
 
   const day = String(d.getDate()).padStart(2, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const year = d.getFullYear();
+  return `${day}-${month}-${year}`;
+}
+
+/**
+ * Formats a Date or ISO timestamp strictly as HH-MM-SS AM/PM (12-hour format).
+ */
+export function formatTime12Hour(input: Date | string): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '12-00-00 AM';
 
   const rawHours = d.getHours();
   const ampm = rawHours >= 12 ? 'PM' : 'AM';
@@ -51,7 +60,17 @@ export function formatDateTime12Hour(input: Date | string): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
 
-  return `${day}-${month}-${year} ${hh}-${mm}-${ss} ${ampm}`;
+  return `${hh}-${mm}-${ss} ${ampm}`;
+}
+
+/**
+ * Formats a Date or ISO timestamp strictly as DD-MM-YYYY HH-MM-SS AM/PM (12-hour format).
+ */
+export function formatDateTime12Hour(input: Date | string): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return String(input);
+
+  return `${formatTimestampDateDDMMYYYY(d)} ${formatTime12Hour(d)}`;
 }
 
 /**
@@ -59,17 +78,7 @@ export function formatDateTime12Hour(input: Date | string): string {
  */
 export function formatEntryDateTime12Hour(record: { date: string; createdAt: string }): string {
   const datePart = formatDateDDMMYYYY(record.date);
-  const d = new Date(record.createdAt);
-  if (Number.isNaN(d.getTime())) return `${datePart} 12-00-00 AM`;
-
-  const rawHours = d.getHours();
-  const ampm = rawHours >= 12 ? 'PM' : 'AM';
-  const hours12 = rawHours % 12 === 0 ? 12 : rawHours % 12;
-  const hh = String(hours12).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-
-  return `${datePart} ${hh}-${mm}-${ss} ${ampm}`;
+  return `${datePart} ${formatTime12Hour(record.createdAt)}`;
 }
 
 /**
@@ -443,7 +452,8 @@ export function computeMonthlyHouseholdTrends(
 
 export function exportExpensesToCSV(expenses: ExpenseRecord[]): void {
   const headers = [
-    'Date & Time (DD-MM-YYYY HH-MM-SS)',
+    'Date (DD-MM-YYYY)',
+    'Time (HH-MM-SS)',
     'Home',
     'Amount (INR)',
     'Category',
@@ -462,7 +472,8 @@ export function exportExpensesToCSV(expenses: ExpenseRecord[]): void {
   };
 
   const rows = expenses.map((e) => [
-    formatEntryDateTime12Hour(e),
+    formatDateDDMMYYYY(e.date),
+    formatTime12Hour(e.createdAt),
     e.home,
     e.amount.toFixed(2),
     e.category,
@@ -486,7 +497,7 @@ export function exportExpensesToCSV(expenses: ExpenseRecord[]): void {
 }
 
 export function exportLogsToCSV(logs: ActivityLogEntry[]): void {
-  const headers = ['Date & Time (DD-MM-YYYY HH-MM-SS)', 'Action', 'Title', 'Details', 'Role', 'User'];
+  const headers = ['Date (DD-MM-YYYY)', 'Time (HH-MM-SS)', 'Action', 'Title', 'Details', 'Role', 'User'];
   const escape = (val: string | number) => {
     const str = String(val ?? '');
     if (/[",\n]/.test(str)) {
@@ -496,7 +507,8 @@ export function exportLogsToCSV(logs: ActivityLogEntry[]): void {
   };
 
   const rows = logs.map((l) => [
-    formatDateTime12Hour(l.timestamp),
+    formatTimestampDateDDMMYYYY(l.timestamp),
+    formatTime12Hour(l.timestamp),
     l.action,
     l.title,
     l.details,

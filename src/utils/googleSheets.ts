@@ -6,7 +6,11 @@ import {
 } from 'firebase/auth';
 import { auth } from '../firebase';
 import type { ActivityLogEntry, AppSettings, ExpenseRecord } from '../types/expense';
-import { formatDateTime12Hour, formatEntryDateTime12Hour } from './finance';
+import {
+  formatDateDDMMYYYY,
+  formatTime12Hour,
+  formatTimestampDateDDMMYYYY,
+} from './finance';
 import { formatOrdinalDay } from './recurring';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
@@ -337,7 +341,8 @@ export async function backupNidhiToGoogleSheet(
 
   const ledgerRows: (string | number)[][] = [
     [
-      'Date & Time (DD-MM-YYYY HH-MM-SS)',
+      'Date (DD-MM-YYYY)',
+      'Time (HH-MM-SS)',
       'Home',
       'Amount (INR)',
       'Category',
@@ -349,7 +354,8 @@ export async function backupNidhiToGoogleSheet(
       'Entry ID',
     ],
     ...payload.expenses.map((e) => [
-      formatEntryDateTime12Hour(e),
+      formatDateDDMMYYYY(e.date),
+      formatTime12Hour(e.createdAt),
       e.home,
       Number(e.amount.toFixed(2)),
       e.category,
@@ -363,9 +369,10 @@ export async function backupNidhiToGoogleSheet(
   ];
 
   const logRows: (string | number)[][] = [
-    ['Date & Time (DD-MM-YYYY HH-MM-SS)', 'Role', 'User', 'Action', 'Title', 'Details'],
+    ['Date (DD-MM-YYYY)', 'Time (HH-MM-SS)', 'Role', 'User', 'Action', 'Title', 'Details'],
     ...payload.logs.map((l) => [
-      formatDateTime12Hour(l.timestamp),
+      formatTimestampDateDDMMYYYY(l.timestamp),
+      formatTime12Hour(l.timestamp),
       l.role === 'admin' ? 'Admin' : 'Contributor',
       l.actor,
       l.action,
