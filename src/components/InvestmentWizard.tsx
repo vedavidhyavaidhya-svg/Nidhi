@@ -40,6 +40,11 @@ import {
   time12HourToHtml24,
   type InvestmentHoldingSummary,
 } from '../utils/portfolioMath';
+import {
+  clearInvestmentWizardDraft,
+  loadInvestmentWizardDraft,
+  saveInvestmentWizardDraft,
+} from '../utils/sessionDrafts';
 
 export interface InvestmentWizardPrefill {
   action?: InvestmentAction;
@@ -200,56 +205,157 @@ export function InvestmentWizard({
     return names.length > 0 ? names : ['JKB', 'Shyams', 'MDPKM'];
   }, [homes]);
 
-  // Step 1: Asset Class & Details -> Step 2: Home, Investor & Terms -> Step 3: Amount & Action -> Step 4: Summary & Save
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(prefill?.startStep || 1);
-  const [assetClass, setAssetClass] = useState<InvestmentAssetClass>(
-    prefill?.assetClass || 'Mutual Fund (Index/Equity)'
+  const restoredDraft = useMemo(
+    () => (prefill ? null : loadInvestmentWizardDraft()),
+    [prefill]
   );
-  const [schemeName, setSchemeName] = useState<string>(prefill?.schemeName || '');
-  const [showSuggestions, setShowSuggestions] = useState<boolean>(false);
-  const [folioPlatform, setFolioPlatform] = useState<string>(prefill?.folioPlatform || '');
 
-  const [home, setHome] = useState<string>(prefill?.home || homeNames[0]);
-  const [investor, setInvestor] = useState<string>(prefill?.investor || INVESTMENT_INVESTORS[0]);
+  // Step 1: Asset Class & Details -> Step 2: Home, Investor & Terms -> Step 3: Amount & Action -> Step 4: Summary & Save
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(
+    prefill?.startStep || restoredDraft?.step || 1
+  );
+  const [assetClass, setAssetClass] = useState<InvestmentAssetClass>(
+    prefill?.assetClass || restoredDraft?.assetClass || 'Mutual Fund (Index/Equity)'
+  );
+  const [schemeName, setSchemeName] = useState<string>(
+    prefill?.schemeName ?? restoredDraft?.schemeName ?? ''
+  );
+  const [showSuggestions, setShowSuggestions] = useState<boolean>(false);
+  const [folioPlatform, setFolioPlatform] = useState<string>(
+    prefill?.folioPlatform ?? restoredDraft?.folioPlatform ?? ''
+  );
+
+  const [home, setHome] = useState<string>(
+    prefill?.home || restoredDraft?.home || homeNames[0]
+  );
+  const [investor, setInvestor] = useState<string>(
+    prefill?.investor || restoredDraft?.investor || INVESTMENT_INVESTORS[0]
+  );
   const [scheduleMode, setScheduleMode] = useState<'one-time' | 'sip'>(
     prefill?.action === 'SIP Installment' ||
       prefill?.assetClass === 'Recurring Deposit (RD)' ||
       prefill?.sipDay
       ? 'sip'
-      : 'one-time'
+      : restoredDraft?.scheduleMode || 'one-time'
   );
-  const [sipDay, setSipDay] = useState<number>(prefill?.sipDay || Math.min(28, new Date().getDate()));
-  const [maturityDate, setMaturityDate] = useState<string>(prefill?.maturityDate || '');
+  const [sipDay, setSipDay] = useState<number>(
+    prefill?.sipDay || restoredDraft?.sipDay || Math.min(28, new Date().getDate())
+  );
+  const [maturityDate, setMaturityDate] = useState<string>(
+    prefill?.maturityDate ?? restoredDraft?.maturityDate ?? ''
+  );
   const [interestRate, setInterestRate] = useState<string>(
-    prefill?.interestRate ? String(prefill.interestRate) : ''
+    prefill?.interestRate
+      ? String(prefill.interestRate)
+      : restoredDraft?.interestRate ?? ''
   );
 
   const [rawAmount, setRawAmount] = useState<string>(
-    prefill?.amount && prefill.amount > 0 ? String(prefill.amount) : ''
+    prefill?.amount && prefill.amount > 0
+      ? String(prefill.amount)
+      : restoredDraft?.rawAmount ?? ''
   );
-  const [action, setAction] = useState<InvestmentAction>(prefill?.action || 'Buy / Lump Sum');
+  const [action, setAction] = useState<InvestmentAction>(
+    prefill?.action || restoredDraft?.action || 'Buy / Lump Sum'
+  );
 
   // Asset-class specific dynamic fields (mapped cleanly into Note or existing columns)
-  const [mfPlan, setMfPlan] = useState<MutualFundPlan>('Direct Growth');
-  const [stockQuantity, setStockQuantity] = useState<string>('');
-  const [stockPricePerShare, setStockPricePerShare] = useState<string>('');
-  const [fdPayoutType, setFdPayoutType] = useState<FdPayoutType>('Cumulative');
-  const [retirementSubType, setRetirementSubType] = useState<RetirementSubType>('PPF');
-  const [lockInMaturityYear, setLockInMaturityYear] = useState<string>('');
-  const [goldSubType, setGoldSubType] = useState<GoldSubType>('SGB');
-  const [goldWeightGrams, setGoldWeightGrams] = useState<string>('');
+  const [mfPlan, setMfPlan] = useState<MutualFundPlan>(
+    restoredDraft?.mfPlan || 'Direct Growth'
+  );
+  const [stockQuantity, setStockQuantity] = useState<string>(
+    restoredDraft?.stockQuantity ?? ''
+  );
+  const [stockPricePerShare, setStockPricePerShare] = useState<string>(
+    restoredDraft?.stockPricePerShare ?? ''
+  );
+  const [fdPayoutType, setFdPayoutType] = useState<FdPayoutType>(
+    restoredDraft?.fdPayoutType || 'Cumulative'
+  );
+  const [retirementSubType, setRetirementSubType] = useState<RetirementSubType>(
+    restoredDraft?.retirementSubType || 'PPF'
+  );
+  const [lockInMaturityYear, setLockInMaturityYear] = useState<string>(
+    restoredDraft?.lockInMaturityYear ?? ''
+  );
+  const [goldSubType, setGoldSubType] = useState<GoldSubType>(
+    restoredDraft?.goldSubType || 'SGB'
+  );
+  const [goldWeightGrams, setGoldWeightGrams] = useState<string>(
+    restoredDraft?.goldWeightGrams ?? ''
+  );
 
-  const [date, setDate] = useState<string>(getLocalDateString());
-  const [time12h, setTime12h] = useState<string>(getCurrentTime12Hour());
-  const [note, setNote] = useState<string>('');
+  const [date, setDate] = useState<string>(restoredDraft?.date || getLocalDateString());
+  const [time12h, setTime12h] = useState<string>(
+    restoredDraft?.time12h || getCurrentTime12Hour()
+  );
+  const [note, setNote] = useState<string>(restoredDraft?.note ?? '');
   const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  // Persist wizard draft continuously so switching apps never loses progress
+  useEffect(() => {
+    saveInvestmentWizardDraft({
+      step,
+      assetClass,
+      schemeName,
+      folioPlatform,
+      home,
+      investor,
+      scheduleMode,
+      sipDay,
+      maturityDate,
+      interestRate,
+      rawAmount,
+      action,
+      mfPlan,
+      stockQuantity,
+      stockPricePerShare,
+      fdPayoutType,
+      retirementSubType,
+      lockInMaturityYear,
+      goldSubType,
+      goldWeightGrams,
+      date,
+      time12h,
+      note,
+    });
+  }, [
+    step,
+    assetClass,
+    schemeName,
+    folioPlatform,
+    home,
+    investor,
+    scheduleMode,
+    sipDay,
+    maturityDate,
+    interestRate,
+    rawAmount,
+    action,
+    mfPlan,
+    stockQuantity,
+    stockPricePerShare,
+    fdPayoutType,
+    retirementSubType,
+    lockInMaturityYear,
+    goldSubType,
+    goldWeightGrams,
+    date,
+    time12h,
+    note,
+  ]);
+
+  const handleExplicitClose = () => {
+    clearInvestmentWizardDraft();
+    onClose();
+  };
 
   useBackHandler(true, () => {
     triggerHaptic('stepBack');
     if (step > 1) {
       setStep((prev) => (prev - 1) as 1 | 2 | 3 | 4);
     } else {
-      onClose();
+      handleExplicitClose();
     }
   });
 
@@ -621,6 +727,7 @@ export function InvestmentWizard({
 
     try {
       await onSave(record);
+      clearInvestmentWizardDraft();
       onClose();
     } finally {
       setIsSaving(false);
@@ -681,7 +788,7 @@ export function InvestmentWizard({
             type="button"
             onClick={() => {
               triggerHaptic('selection');
-              onClose();
+              handleExplicitClose();
             }}
             aria-label="Close wizard"
             className="min-h-[44px] min-w-[44px] -mr-2 rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high active:scale-95 transition-all cursor-pointer"

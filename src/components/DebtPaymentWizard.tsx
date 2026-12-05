@@ -28,6 +28,11 @@ import {
   html24ToTime12Hour,
   time12HourToHtml24,
 } from '../utils/portfolioMath';
+import {
+  clearDebtPaymentDraft,
+  loadDebtPaymentDraft,
+  saveDebtPaymentDraft,
+} from '../utils/sessionDrafts';
 
 interface DebtPaymentWizardProps {
   activeLoans: DebtRecord[];
@@ -53,11 +58,22 @@ export function DebtPaymentWizard({
   onClose,
   onSave,
 }: DebtPaymentWizardProps) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const restoredDraft = useMemo(() => {
+    const saved = loadDebtPaymentDraft();
+    if (!saved) return null;
+    if (initialLoanId && saved.selectedLoanId && saved.selectedLoanId !== initialLoanId) {
+      return null;
+    }
+    return saved;
+  }, [initialLoanId]);
+
+  const [step, setStep] = useState<1 | 2 | 3>(restoredDraft?.step || 1);
   const [selectedLoanId, setSelectedLoanId] = useState<string>(
-    initialLoanId || activeLoans[0]?.id || ''
+    restoredDraft?.selectedLoanId || initialLoanId || activeLoans[0]?.id || ''
   );
-  const [paymentType, setPaymentType] = useState<DebtPaymentType>(initialPaymentType);
+  const [paymentType, setPaymentType] = useState<DebtPaymentType>(
+    restoredDraft?.paymentType || initialPaymentType
+  );
 
   const selectedLoan = useMemo(
     () => activeLoans.find((l) => l.id === selectedLoanId) || activeLoans[0] || null,
@@ -65,6 +81,7 @@ export function DebtPaymentWizard({
   );
 
   const [rawAmount, setRawAmount] = useState<string>(() => {
+    if (restoredDraft) return restoredDraft.rawAmount;
     const loan = activeLoans.find((l) => l.id === initialLoanId) || activeLoans[0];
     if (!loan) return '';
     if (initialPaymentType === 'Full Closure') return String(loan.currentOutstanding);
@@ -72,24 +89,67 @@ export function DebtPaymentWizard({
     return '';
   });
 
-  const [splitOpen, setSplitOpen] = useState<boolean>(false);
-  const [manualSplit, setManualSplit] = useState<boolean>(false);
-  const [principalInput, setPrincipalInput] = useState<string>('0');
-  const [interestInput, setInterestInput] = useState<string>('0');
+  const [splitOpen, setSplitOpen] = useState<boolean>(restoredDraft?.splitOpen ?? false);
+  const [manualSplit, setManualSplit] = useState<boolean>(restoredDraft?.manualSplit ?? false);
+  const [principalInput, setPrincipalInput] = useState<string>(
+    restoredDraft?.principalInput ?? '0'
+  );
+  const [interestInput, setInterestInput] = useState<string>(
+    restoredDraft?.interestInput ?? '0'
+  );
 
   // Count as Expense toggle is OFF by default per spec
-  const [countAsExpense, setCountAsExpense] = useState<boolean>(false);
-  const [date, setDate] = useState<string>(getLocalDateString());
-  const [time12h, setTime12h] = useState<string>(getCurrentTime12Hour());
-  const [note, setNote] = useState<string>('');
+  const [countAsExpense, setCountAsExpense] = useState<boolean>(
+    restoredDraft?.countAsExpense ?? false
+  );
+  const [date, setDate] = useState<string>(restoredDraft?.date || getLocalDateString());
+  const [time12h, setTime12h] = useState<string>(
+    restoredDraft?.time12h || getCurrentTime12Hour()
+  );
+  const [note, setNote] = useState<string>(restoredDraft?.note ?? '');
   const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  useEffect(() => {
+    saveDebtPaymentDraft({
+      step,
+      selectedLoanId,
+      paymentType,
+      rawAmount,
+      splitOpen,
+      manualSplit,
+      principalInput,
+      interestInput,
+      countAsExpense,
+      date,
+      time12h,
+      note,
+    });
+  }, [
+    step,
+    selectedLoanId,
+    paymentType,
+    rawAmount,
+    splitOpen,
+    manualSplit,
+    principalInput,
+    interestInput,
+    countAsExpense,
+    date,
+    time12h,
+    note,
+  ]);
+
+  const handleExplicitClose = () => {
+    clearDebtPaymentDraft();
+    onClose();
+  };
 
   useBackHandler(true, () => {
     triggerHaptic('stepBack');
     if (step > 1) {
       setStep((prev) => (prev - 1) as 1 | 2 | 3);
     } else {
-      onClose();
+      handleExplicitClose();
     }
   });
 
@@ -221,6 +281,7 @@ export function DebtPaymentWizard({
 
     try {
       await onSave(payment, updatedLoan);
+      clearDebtPaymentDraft();
       onClose();
     } finally {
       setIsSaving(false);
@@ -269,7 +330,7 @@ export function DebtPaymentWizard({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleExplicitClose}
             aria-label="Close"
             className="min-h-[44px] min-w-[44px] -mr-2 rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high cursor-pointer"
           >

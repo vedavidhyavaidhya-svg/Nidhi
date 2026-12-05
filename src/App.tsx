@@ -49,6 +49,14 @@ import {
 } from './utils/appLock';
 import { invokeTopBackHandler, useBackStackCount } from './utils/backNavigation';
 import {
+  clearAllAdminSessionDrafts,
+  clearAllSessionDrafts,
+  clearAppActiveTimestamp,
+  loadAppSessionState,
+  patchAppSessionState,
+  recordAppActiveNow,
+} from './utils/sessionDrafts';
+import {
   isManagedCategoryCatalog,
   resolveActiveCategories,
   resolveSubCategoriesForCategory,
@@ -246,11 +254,28 @@ export default function App() {
   const [debtPayments, setDebtPayments] = useState<DebtPaymentRecord[]>([]);
 
   const [previewTheme, setPreviewTheme] = useState<ThemeMode | null>(null);
-  const [activeModule, setActiveModule] = useState<AppModule>('ledger');
-  const [step, setStep] = useState<WizardStep>(1);
+  const [activeModule, setActiveModule] = useState<AppModule>(() => {
+    const saved = loadAppSessionState().activeModule;
+    if (saved === 'ledger' || saved === 'entry' || saved === 'investments' || saved === 'debts') {
+      return saved;
+    }
+    return 'ledger';
+  });
+  const [step, setStep] = useState<WizardStep>(() => {
+    const savedStep = loadAppSessionState().entryStep;
+    if (savedStep && savedStep >= 1 && savedStep <= 6) {
+      return savedStep;
+    }
+    return 1;
+  });
   const [draft, setDraft] = useState<WizardDraft>(() => {
     const initial = loadSettings();
-    return createInitialDraft(initial.homes[0]?.name || 'Own Home');
+    const base = createInitialDraft(initial.homes[0]?.name || 'Own Home');
+    const savedDraft = loadAppSessionState().entryDraft;
+    if (savedDraft && typeof savedDraft === 'object') {
+      return { ...base, ...savedDraft };
+    }
+    return base;
   });
 
   const [savedRecord, setSavedRecord] = useState<ExpenseRecord | null>(null);
@@ -469,11 +494,25 @@ export default function App() {
   const isAdminSession = authorizedRole === 'admin' && settings.activeRole === 'admin';
 
   // Strict Admin-only route gate: Contributors are always redirected back to Expenses (ledger)
+  // Wait until authStatus === 'authorized' so restored Admin routes aren't wiped during cold boot.
   useEffect(() => {
+    if (authStatus !== 'authorized') return;
     if (!isAdminSession && (activeModule === 'investments' || activeModule === 'debts')) {
       setActiveModule('ledger');
+      clearAllAdminSessionDrafts();
     }
-  }, [isAdminSession, activeModule]);
+  }, [authStatus, isAdminSession, activeModule]);
+
+  // Persist current module and in-progress expense entry draft so switching apps or OS tab reloads resume right where the user left off
+  useEffect(() => {
+    if (authStatus !== 'authorized') return;
+    if ((activeModule === 'investments' || activeModule === 'debts') && !isAdminSession) return;
+    patchAppSessionState({
+      activeModule,
+      entryStep: activeModule === 'entry' && !savedRecord ? step : 1,
+      entryDraft: activeModule === 'entry' && !savedRecord ? draft : undefined,
+    });
+  }, [authStatus, isAdminSession, activeModule, step, draft, savedRecord]);
 
   // Exclude investment/debt activity entries from Contributor sessions
   const visibleActivityLogs = useMemo(() => {
@@ -739,7 +778,17 @@ export default function App() {
         if (!lockCfg) {
           setPinScreenMode('setup');
         } else if (lockCfg.enabled) {
-          setPinScreenMode('unlock');
+          const lastActiveAt = loadAppSessionState().lastActiveAt || 0;
+          const withinGraceWindow =
+            lockCfg.autoLockSeconds > 0 &&
+            lastActiveAt > 0 &&
+            (Date.now() - lastActiveAt) / 1000 < lockCfg.autoLockSeconds;
+          if (withinGraceWindow) {
+            recordAppActiveNow();
+            setPinScreenMode('none');
+          } else {
+            setPinScreenMode('unlock');
+          }
         } else {
           setPinScreenMode('none');
         }
@@ -808,12 +857,20 @@ export default function App() {
   }, [resolveAccessForUser]);
 
   // Auto-lock Nidhi when returning from background after configured inactivity timeout
+  // Keep open modals, current screen, and unsaved form drafts intact when switching apps or unlocking
   useEffect(() => {
     if (authStatus !== 'authorized' || !googleUser) return;
 
+    const markBackgrounded = () => {
+      hiddenAtRef.current = Date.now();
+      if (pinScreenMode === 'none') {
+        recordAppActiveNow();
+      }
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        hiddenAtRef.current = Date.now();
+        markBackgrounded();
         return;
       }
 
@@ -823,22 +880,27 @@ export default function App() {
         if (hiddenAt === null || isSigningInSheets || pinScreenMode !== 'none') return;
 
         const cfg = loadAppLockConfig(googleUser.uid);
-        if (!cfg?.enabled) return;
+        if (!cfg?.enabled) {
+          recordAppActiveNow();
+          return;
+        }
 
         const elapsedSeconds = (Date.now() - hiddenAt) / 1000;
         if (elapsedSeconds >= cfg.autoLockSeconds) {
           setPreviewTheme(null);
-          setDrawerOpen(false);
-          setSettingsOpen(false);
-          setRecurringModalOpen(false);
-          setDeleteRequestsOpen(false);
           setPinScreenMode('unlock');
+        } else {
+          recordAppActiveNow();
         }
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', markBackgrounded);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', markBackgrounded);
+    };
   }, [authStatus, googleUser, isSigningInSheets, pinScreenMode]);
 
   // Attach real-time Firestore listeners ONLY after user is authenticated & authorized
@@ -2502,6 +2564,7 @@ export default function App() {
     notifiedExpenseIdsRef.current.clear();
     notifiedActivityIdsRef.current.clear();
     hiddenAtRef.current = null;
+    clearAllSessionDrafts();
     setDrawerOpen(false);
     setSettingsOpen(false);
     setRecurringModalOpen(false);
@@ -2519,19 +2582,21 @@ export default function App() {
     const mode = pinScreenMode;
     if (mode === 'setup') {
       setAppLockConfig(loadAppLockConfig(googleUser.uid));
-      setActiveModule('ledger');
+      recordAppActiveNow();
       setPinScreenMode('none');
       showToast('4-digit app lock PIN saved');
     } else if (mode === 'unlock') {
-      setActiveModule('ledger');
+      recordAppActiveNow();
       setPinScreenMode('none');
     } else if (mode === 'change') {
       setAppLockConfig(loadAppLockConfig(googleUser.uid));
+      recordAppActiveNow();
       setPinScreenMode('none');
       showToast('App lock PIN updated');
     } else if (mode === 'verify_disable') {
       const next = setAppLockEnabled(googleUser.uid, false);
       setAppLockConfig(next);
+      recordAppActiveNow();
       setPinScreenMode('none');
       showToast('App lock turned off');
     }
@@ -2936,11 +3001,14 @@ export default function App() {
     );
   }
 
-  // Mandatory 4-Digit PIN Setup / Unlock Gate (hides all financial data underneath while locked)
-  if (pinScreenMode === 'setup' || pinScreenMode === 'unlock') {
-    return (
-      <>
-        <OfflineIndicator />
+  const isPinGateBlocking = pinScreenMode === 'setup' || pinScreenMode === 'unlock';
+
+  return (
+    <>
+      <OfflineIndicator />
+
+      {/* Mandatory 4-Digit PIN Setup / Unlock Gate — hides financial UI while keeping open forms & drafts mounted */}
+      {isPinGateBlocking && (
         <PinLockScreen
           key={pinScreenMode}
           mode={pinScreenMode}
@@ -2949,18 +3017,16 @@ export default function App() {
           onSuccess={handlePinScreenSuccess}
           onForgotPinSignOut={pinScreenMode === 'unlock' ? handleForgotPinSignOut : undefined}
         />
-        <MandatoryUpdateModal
-          isOpen={pwaUpdate.updateAvailable}
-          isApplying={pwaUpdate.isApplying}
-          onUpdateNow={() => void applyPwaUpdate()}
-        />
-      </>
-    );
-  }
+      )}
 
-  return (
-    <div className="min-h-[100dvh] w-full bg-m3-canvas flex justify-center sm:py-4 sm:px-3 transition-colors duration-200">
-      <OfflineIndicator />
+      <div
+        aria-hidden={isPinGateBlocking || undefined}
+        className={
+          isPinGateBlocking
+            ? 'hidden'
+            : 'min-h-[100dvh] w-full bg-m3-canvas flex justify-center sm:py-4 sm:px-3 transition-colors duration-200'
+        }
+      >
       {/* Mobile-First Single-Column App Shell (max-w 430px centered on desktop, full-bleed on mobile) */}
       <div className="w-full max-w-[430px] h-[100dvh] sm:h-[min(calc(100dvh-2rem),880px)] bg-m3-bg sm:rounded-[32px] sm:shadow-[0_12px_40px_rgba(24,18,54,0.2)] sm:border sm:border-m3-outline-variant/50 flex flex-col overflow-hidden relative transition-colors duration-200">
         {notifPermission === 'default' && !notifBannerDismissed && (
@@ -3207,6 +3273,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenRecurringBills={() => setRecurringModalOpen(true)}
         onLockNow={() => {
+          clearAppActiveTimestamp();
           setPreviewTheme(null);
           setDrawerOpen(false);
           setSettingsOpen(false);
@@ -3255,6 +3322,7 @@ export default function App() {
             setPinScreenMode('verify_disable');
           }}
           onLockNow={() => {
+            clearAppActiveTimestamp();
             setPreviewTheme(null);
             setSettingsOpen(false);
             setDeleteRequestsOpen(false);
@@ -3319,12 +3387,14 @@ export default function App() {
           onForgotPinSignOut={handleForgotPinSignOut}
         />
       )}
+      </div>
+
       {/* Mandatory In-App Update Pop-up */}
       <MandatoryUpdateModal
         isOpen={pwaUpdate.updateAvailable}
         isApplying={pwaUpdate.isApplying}
         onUpdateNow={() => void applyPwaUpdate()}
       />
-    </div>
+    </>
   );
 }

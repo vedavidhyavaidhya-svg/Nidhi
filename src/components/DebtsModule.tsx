@@ -22,6 +22,14 @@ import type {
 import { formatDateDDMMYYYY, formatINR } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import { computeDebtSummary } from '../utils/portfolioMath';
+import {
+  clearAddLoanDraft,
+  clearDebtPaymentDraft,
+  loadAddLoanDraft,
+  loadAppSessionState,
+  loadDebtPaymentDraft,
+  patchAppSessionState,
+} from '../utils/sessionDrafts';
 import { AddLoanModal } from './AddLoanModal';
 import { DebtPaymentWizard } from './DebtPaymentWizard';
 
@@ -50,15 +58,33 @@ export function DebtsModule({
 }: DebtsModuleProps) {
   const [selectedHome, setSelectedHome] = useState<string>('All');
   const [selectedStatus, setSelectedStatus] = useState<DebtStatus>('Active');
-  const [loanModalOpen, setLoanModalOpen] = useState<boolean>(false);
-  const [editingLoan, setEditingLoan] = useState<DebtRecord | null>(null);
+  const [loanModalOpen, setLoanModalOpen] = useState<boolean>(() => {
+    const saved = loadAppSessionState();
+    return Boolean(saved.debtsLoanModalOpen && loadAddLoanDraft());
+  });
+  const [editingLoanId, setEditingLoanId] = useState<string | null>(() => {
+    const saved = loadAppSessionState();
+    if (!saved.debtsLoanModalOpen || !loadAddLoanDraft()) return null;
+    return saved.debtsEditingLoanId ?? null;
+  });
   const [paymentModalState, setPaymentModalState] = useState<{
     open: boolean;
     loanId?: string;
     paymentType?: DebtPaymentType;
-  }>({ open: false });
+  }>(() => {
+    const saved = loadAppSessionState();
+    if (saved.debtsPaymentModal?.open && loadDebtPaymentDraft()) {
+      return saved.debtsPaymentModal;
+    }
+    return { open: false };
+  });
   const [expandedLoanId, setExpandedLoanId] = useState<string | null>(null);
   const [confirmDeleteLoanId, setConfirmDeleteLoanId] = useState<string | null>(null);
+
+  const editingLoan = useMemo(
+    () => (editingLoanId ? debts.find((d) => d.id === editingLoanId) || null : null),
+    [debts, editingLoanId]
+  );
 
   const homeOptions = useMemo(() => {
     const names = homes.map((h) => h.name).filter(Boolean);
@@ -93,9 +119,32 @@ export function DebtsModule({
     return map;
   }, [debtPayments]);
 
+  const openAddLoanModal = (loan: DebtRecord | null = null) => {
+    triggerHaptic('selection');
+    clearAddLoanDraft();
+    const targetId = loan?.id ?? null;
+    setEditingLoanId(targetId);
+    setLoanModalOpen(true);
+    patchAppSessionState({ debtsLoanModalOpen: true, debtsEditingLoanId: targetId });
+  };
+
+  const closeAddLoanModal = () => {
+    setLoanModalOpen(false);
+    setEditingLoanId(null);
+    patchAppSessionState({ debtsLoanModalOpen: false, debtsEditingLoanId: null });
+  };
+
   const openPaymentWizard = (loanId: string, paymentType: DebtPaymentType) => {
     triggerHaptic('selection');
-    setPaymentModalState({ open: true, loanId, paymentType });
+    clearDebtPaymentDraft();
+    const nextState = { open: true, loanId, paymentType };
+    setPaymentModalState(nextState);
+    patchAppSessionState({ debtsPaymentModal: nextState });
+  };
+
+  const closePaymentWizard = () => {
+    setPaymentModalState({ open: false });
+    patchAppSessionState({ debtsPaymentModal: { open: false } });
   };
 
   return (
@@ -134,11 +183,7 @@ export function DebtsModule({
 
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic('selection');
-              setEditingLoan(null);
-              setLoanModalOpen(true);
-            }}
+            onClick={() => openAddLoanModal(null)}
             className="h-10 px-3.5 rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-xs font-bold inline-flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shrink-0 shadow-xs"
           >
             <Plus className="w-4 h-4" strokeWidth={2.5} />
@@ -261,10 +306,7 @@ export function DebtsModule({
               {selectedStatus === 'Active' && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingLoan(null);
-                    setLoanModalOpen(true);
-                  }}
+                  onClick={() => openAddLoanModal(null)}
                   className="h-10 px-4 rounded-full bg-m3-primary text-m3-on-primary font-display text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -282,6 +324,10 @@ export function DebtsModule({
               const loanPayments = paymentsByLoanId.get(loan.id) || [];
               const isExpanded = expandedLoanId === loan.id;
               const isConfirmDelete = confirmDeleteLoanId === loan.id;
+              const isStepUpLoan =
+                loan.debtType === 'Informal / Hand Loan' && loan.note.includes('Step-Up EMI');
+              const isFlexibleHandLoan =
+                loan.debtType === 'Informal / Hand Loan' && loan.monthlyEmi <= 0;
 
               return (
                 <article
@@ -393,7 +439,11 @@ export function DebtsModule({
                         </div>
                         <div>
                           <span className="text-m3-on-surface-variant block">
-                            {loan.monthlyEmi > 0 ? 'Monthly EMI' : 'Repayment'}
+                            {isStepUpLoan
+                              ? 'Step-Up EMI'
+                              : loan.monthlyEmi > 0
+                                ? 'Monthly EMI'
+                                : 'Repayment'}
                           </span>
                           <strong className="text-m3-on-surface tabular-nums">
                             {loan.monthlyEmi > 0
@@ -416,7 +466,7 @@ export function DebtsModule({
                             ) : loan.tenureMonths > 0 ? (
                               `${loan.tenureMonths} mo`
                             ) : (
-                              'Lump Sum'
+                              'Random / Any'
                             )}
                           </strong>
                         </div>
@@ -429,39 +479,59 @@ export function DebtsModule({
                       </p>
                     )}
 
-                    {/* Action Row: Active loans get Log Regular EMI + Log Prepayment */}
+                    {/* Action Row: Active loans get payment shortcuts tailored to repayment mode */}
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {loan.status === 'Active' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openPaymentWizard(loan.id, 'Regular EMI')}
-                            className="flex-1 min-w-[118px] h-9 px-3 rounded-full bg-m3-primary text-m3-on-primary font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Log Regular EMI
-                          </button>
+                        isFlexibleHandLoan ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPaymentWizard(loan.id, 'Extra Prepayment (Principal)')
+                              }
+                              className="flex-1 min-w-[132px] h-9 px-3 rounded-full bg-m3-primary text-m3-on-primary font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Log Flexible Payment
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openPaymentWizard(loan.id, 'Extra Prepayment (Principal)')
-                            }
-                            className="flex-1 min-w-[112px] h-9 px-3 rounded-full bg-m3-primary-container text-m3-on-primary-container font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
-                          >
-                            <Zap className="w-3.5 h-3.5" />
-                            Log Prepayment
-                          </button>
-                        </>
+                            <button
+                              type="button"
+                              onClick={() => openPaymentWizard(loan.id, 'Full Closure')}
+                              className="flex-1 min-w-[100px] h-9 px-3 rounded-full bg-m3-primary-container text-m3-on-primary-container font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              Full Closure
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openPaymentWizard(loan.id, 'Regular EMI')}
+                              className="flex-1 min-w-[118px] h-9 px-3 rounded-full bg-m3-primary text-m3-on-primary font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {isStepUpLoan ? 'Log Step-Up EMI' : 'Log Regular EMI'}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPaymentWizard(loan.id, 'Extra Prepayment (Principal)')
+                              }
+                              className="flex-1 min-w-[112px] h-9 px-3 rounded-full bg-m3-primary-container text-m3-on-primary-container font-display text-[11px] font-bold inline-flex items-center justify-center gap-1 active:scale-95 transition-all cursor-pointer"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              Log Prepayment
+                            </button>
+                          </>
+                        )
                       )}
 
                       <button
                         type="button"
-                        onClick={() => {
-                          triggerHaptic('selection');
-                          setEditingLoan(loan);
-                          setLoanModalOpen(true);
-                        }}
+                        onClick={() => openAddLoanModal(loan)}
                         aria-label="Edit loan"
                         className="h-9 w-9 rounded-full bg-m3-surface-container text-m3-on-surface-variant hover:text-m3-on-surface flex items-center justify-center cursor-pointer shrink-0"
                       >
@@ -565,14 +635,11 @@ export function DebtsModule({
         </section>
       </main>
 
-      {loanModalOpen && (
+      {loanModalOpen && (!editingLoanId || editingLoan !== null) && (
         <AddLoanModal
           homes={homes}
           editingLoan={editingLoan}
-          onClose={() => {
-            setLoanModalOpen(false);
-            setEditingLoan(null);
-          }}
+          onClose={closeAddLoanModal}
           onSave={async (loan, isEdit) => {
             if (isEdit) await onUpdateDebt(loan);
             else await onCreateDebt(loan);
@@ -586,7 +653,7 @@ export function DebtsModule({
           initialLoanId={paymentModalState.loanId}
           initialPaymentType={paymentModalState.paymentType}
           loggedBy={userName}
-          onClose={() => setPaymentModalState({ open: false })}
+          onClose={closePaymentWizard}
           onSave={onLogDebtPayment}
         />
       )}

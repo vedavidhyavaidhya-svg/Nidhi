@@ -25,6 +25,12 @@ import {
   computeUpcomingInvestmentAlerts,
   type InvestmentHoldingSummary,
 } from '../utils/portfolioMath';
+import {
+  clearInvestmentWizardDraft,
+  loadAppSessionState,
+  loadInvestmentWizardDraft,
+  patchAppSessionState,
+} from '../utils/sessionDrafts';
 import { InvestmentWizard, type InvestmentWizardPrefill } from './InvestmentWizard';
 
 interface InvestmentsModuleProps {
@@ -46,7 +52,10 @@ export function InvestmentsModule({
 }: InvestmentsModuleProps) {
   const [selectedHome, setSelectedHome] = useState<string>('All');
   const [selectedAssetClass, setSelectedAssetClass] = useState<'All' | InvestmentAssetClass>('All');
-  const [wizardOpen, setWizardOpen] = useState<boolean>(false);
+  const [wizardOpen, setWizardOpen] = useState<boolean>(() => {
+    const savedSession = loadAppSessionState();
+    return Boolean(savedSession.investmentsWizardOpen && loadInvestmentWizardDraft());
+  });
   const [wizardPrefill, setWizardPrefill] = useState<InvestmentWizardPrefill | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -74,8 +83,10 @@ export function InvestmentsModule({
 
   const openWizard = (prefill: InvestmentWizardPrefill | null = null) => {
     triggerHaptic('selection');
+    if (prefill) clearInvestmentWizardDraft();
     setWizardPrefill(prefill);
     setWizardOpen(true);
+    patchAppSessionState({ investmentsWizardOpen: true });
   };
 
   const openQuickAction = (
@@ -535,6 +546,7 @@ export function InvestmentsModule({
           onClose={() => {
             setWizardOpen(false);
             setWizardPrefill(null);
+            patchAppSessionState({ investmentsWizardOpen: false });
           }}
           onSave={onCreateInvestment}
         />

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Check, Landmark, Sparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Landmark, Sparkles, TrendingUp, X } from 'lucide-react';
 import {
   DEBT_BORROWERS,
   DEBT_TYPES,
@@ -12,6 +12,11 @@ import { useBackHandler } from '../utils/backNavigation';
 import { formatDateDDMMYYYY, formatINR, getLocalDateString } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import { createUuid } from '../utils/portfolioMath';
+import {
+  clearAddLoanDraft,
+  loadAddLoanDraft,
+  saveAddLoanDraft,
+} from '../utils/sessionDrafts';
 
 interface AddLoanModalProps {
   homes: HomeConfig[];
@@ -22,7 +27,9 @@ interface AddLoanModalProps {
 
 type HomeRateType = 'Floating' | 'Fixed';
 type GoldRepaymentMode = 'Monthly Interest' | 'Bullet at Maturity';
-type HandLoanRepaymentType = 'Flexible / Lump Sum' | 'Monthly Installment';
+type HandLoanRepaymentType = 'Flexible / Random Amount' | 'Step-Up EMI' | 'Fixed Monthly';
+type StepUpMode = 'INR' | 'PERCENT';
+type StepUpFrequency = 'Quarterly' | 'Every 6 Months' | 'Yearly';
 
 interface ParsedDebtNoteMeta {
   rateType: HomeRateType;
@@ -34,6 +41,9 @@ interface ParsedDebtNoteMeta {
   goldRepaymentMode: GoldRepaymentMode;
   goldMaturityDate: string;
   handRepaymentType: HandLoanRepaymentType;
+  stepUpValue: string;
+  stepUpMode: StepUpMode;
+  stepUpFrequency: StepUpFrequency;
   freeNote: string;
 }
 
@@ -102,8 +112,11 @@ function parseDebtNoteMeta(loan?: DebtRecord | null): ParsedDebtNoteMeta {
     goldMaturityDate: '',
     handRepaymentType:
       loan && loan.debtType === 'Informal / Hand Loan' && loan.monthlyEmi > 0
-        ? 'Monthly Installment'
-        : 'Flexible / Lump Sum',
+        ? 'Fixed Monthly'
+        : 'Flexible / Random Amount',
+    stepUpValue: '',
+    stepUpMode: 'INR',
+    stepUpFrequency: 'Yearly',
     freeNote: '',
   };
 
@@ -135,8 +148,27 @@ function parseDebtNoteMeta(loan?: DebtRecord | null): ParsedDebtNoteMeta {
       const val = seg.slice('Repayment:'.length).trim();
       if (val === 'Bullet at Maturity' || val === 'Monthly Interest') {
         defaults.goldRepaymentMode = val;
-      } else if (val === 'Flexible / Lump Sum' || val === 'Monthly Installment') {
-        defaults.handRepaymentType = val;
+      } else if (val === 'Flexible / Random Amount' || val === 'Flexible / Lump Sum') {
+        defaults.handRepaymentType = 'Flexible / Random Amount';
+      } else if (val === 'Step-Up EMI') {
+        defaults.handRepaymentType = 'Step-Up EMI';
+      } else if (val === 'Fixed Monthly' || val === 'Monthly Installment') {
+        defaults.handRepaymentType = 'Fixed Monthly';
+      }
+    } else if (seg.startsWith('Step-Up:')) {
+      const val = seg.slice('Step-Up:'.length).trim();
+      if (val.includes('Quarterly')) defaults.stepUpFrequency = 'Quarterly';
+      else if (val.includes('Every 6 Months')) defaults.stepUpFrequency = 'Every 6 Months';
+      else defaults.stepUpFrequency = 'Yearly';
+
+      const pctMatch = val.match(/\+?(\d+(?:\.\d+)?)%/);
+      const inrMatch = val.match(/\+?₹?([\d,]+(?:\.\d+)?)/);
+      if (pctMatch) {
+        defaults.stepUpMode = 'PERCENT';
+        defaults.stepUpValue = pctMatch[1];
+      } else if (inrMatch) {
+        defaults.stepUpMode = 'INR';
+        defaults.stepUpValue = inrMatch[1].replace(/,/g, '');
       }
     } else if (seg.startsWith('Maturity:')) {
       defaults.goldMaturityDate = ddmmyyyyToIso(seg.slice('Maturity:'.length).trim());
@@ -239,7 +271,7 @@ const DEBT_TYPE_UI: Record<
     outstandingLabel: 'Current Outstanding (₹)',
     emiLabel: 'Monthly Installment (₹)',
     emiDayLabel: 'Installment Day',
-    tenureLabel: 'Remaining Months',
+    tenureLabel: 'Estimated Months',
     startDateLabel: 'Start Date',
     notePlaceholder: 'Agreement details, payment reminder, remarks...',
   },
@@ -254,22 +286,41 @@ export function AddLoanModal({
   const isEdit = Boolean(editingLoan);
   const initialMeta = useMemo(() => parseDebtNoteMeta(editingLoan), [editingLoan]);
 
+  // Restore saved in-progress draft if it matches the same create/edit session
+  const restoredDraft = useMemo(() => {
+    const saved = loadAddLoanDraft();
+    if (!saved) return null;
+    const expectedId = editingLoan?.id || null;
+    return saved.editingLoanId === expectedId ? saved : null;
+  }, [editingLoan?.id]);
+
   const homeNames = useMemo(() => {
     const names = homes.map((h) => h.name).filter(Boolean);
     return names.length > 0 ? names : ['JKB', 'Shyams', 'MDPKM'];
   }, [homes]);
 
-  const [debtType, setDebtType] = useState<DebtType>(editingLoan?.debtType || 'Home Loan');
-  const [loanName, setLoanName] = useState<string>(editingLoan?.loanName || '');
-  const [lender, setLender] = useState<string>(editingLoan?.lender || '');
-  const [home, setHome] = useState<string>(editingLoan?.home || homeNames[0]);
-  const [borrower, setBorrower] = useState<string>(editingLoan?.borrower || DEBT_BORROWERS[0]);
+  const [debtType, setDebtType] = useState<DebtType>(
+    restoredDraft?.debtType || editingLoan?.debtType || 'Home Loan'
+  );
+  const [loanName, setLoanName] = useState<string>(
+    restoredDraft?.loanName ?? editingLoan?.loanName ?? ''
+  );
+  const [lender, setLender] = useState<string>(
+    restoredDraft?.lender ?? editingLoan?.lender ?? ''
+  );
+  const [home, setHome] = useState<string>(
+    restoredDraft?.home || editingLoan?.home || homeNames[0]
+  );
+  const [borrower, setBorrower] = useState<string>(
+    restoredDraft?.borrower || editingLoan?.borrower || DEBT_BORROWERS[0]
+  );
   const [originalPrincipal, setOriginalPrincipal] = useState<string>(
-    editingLoan ? String(editingLoan.originalPrincipal) : ''
+    restoredDraft?.originalPrincipal ?? (editingLoan ? String(editingLoan.originalPrincipal) : '')
   );
 
-  // For Credit Card, the second field captures "Available Credit Limit", which converts cleanly to Used/Outstanding
+  // For Credit Card, the second field captures "Available Credit Limit"
   const [currentOutstanding, setCurrentOutstanding] = useState<string>(() => {
+    if (restoredDraft) return restoredDraft.currentOutstanding;
     if (!editingLoan) return '';
     if (editingLoan.debtType === 'Credit Card EMI') {
       const avail = Math.max(
@@ -281,48 +332,148 @@ export function AddLoanModal({
     return String(editingLoan.currentOutstanding);
   });
 
-  const [outstandingTouched, setOutstandingTouched] = useState<boolean>(isEdit);
+  const [outstandingTouched, setOutstandingTouched] = useState<boolean>(
+    restoredDraft?.outstandingTouched ?? isEdit
+  );
   const [interestRate, setInterestRate] = useState<string>(
-    editingLoan !== undefined && editingLoan !== null ? String(editingLoan.interestRate) : ''
+    restoredDraft?.interestRate ??
+      (editingLoan !== undefined && editingLoan !== null ? String(editingLoan.interestRate) : '')
   );
   const [monthlyEmi, setMonthlyEmi] = useState<string>(
-    editingLoan && editingLoan.monthlyEmi > 0 ? String(editingLoan.monthlyEmi) : ''
+    restoredDraft?.monthlyEmi ??
+      (editingLoan && editingLoan.monthlyEmi > 0 ? String(editingLoan.monthlyEmi) : '')
   );
-  const [emiDay, setEmiDay] = useState<number>(editingLoan?.emiDay || 5);
+  const [emiDay, setEmiDay] = useState<number>(restoredDraft?.emiDay ?? editingLoan?.emiDay ?? 5);
   const [startDate, setStartDate] = useState<string>(
-    editingLoan?.startDate || getLocalDateString()
+    restoredDraft?.startDate || editingLoan?.startDate || getLocalDateString()
   );
   const [tenureMonths, setTenureMonths] = useState<string>(
-    editingLoan ? String(editingLoan.tenureMonths) : '12'
+    restoredDraft?.tenureMonths ?? (editingLoan ? String(editingLoan.tenureMonths) : '12')
   );
-  const [status, setStatus] = useState<DebtStatus>(editingLoan?.status || 'Active');
+  const [status, setStatus] = useState<DebtStatus>(
+    restoredDraft?.status || editingLoan?.status || 'Active'
+  );
 
   // Dynamic per-debt-type fields (persisted cleanly into `note` for Sheets compatibility)
-  const [rateType, setRateType] = useState<HomeRateType>(initialMeta.rateType);
-  const [vehicleInfo, setVehicleInfo] = useState<string>(initialMeta.vehicleInfo);
-  const [purpose, setPurpose] = useState<string>(initialMeta.purpose);
-  const [noCostEmi, setNoCostEmi] = useState<boolean>(initialMeta.noCostEmi);
-  const [merchantItem, setMerchantItem] = useState<string>(initialMeta.merchantItem);
-  const [jewelWeightGrams, setJewelWeightGrams] = useState<string>(initialMeta.jewelWeightGrams);
+  const [rateType, setRateType] = useState<HomeRateType>(
+    restoredDraft?.rateType || initialMeta.rateType
+  );
+  const [vehicleInfo, setVehicleInfo] = useState<string>(
+    restoredDraft?.vehicleInfo ?? initialMeta.vehicleInfo
+  );
+  const [purpose, setPurpose] = useState<string>(
+    restoredDraft?.purpose ?? initialMeta.purpose
+  );
+  const [noCostEmi, setNoCostEmi] = useState<boolean>(
+    restoredDraft?.noCostEmi ?? initialMeta.noCostEmi
+  );
+  const [merchantItem, setMerchantItem] = useState<string>(
+    restoredDraft?.merchantItem ?? initialMeta.merchantItem
+  );
+  const [jewelWeightGrams, setJewelWeightGrams] = useState<string>(
+    restoredDraft?.jewelWeightGrams ?? initialMeta.jewelWeightGrams
+  );
   const [goldRepaymentMode, setGoldRepaymentMode] = useState<GoldRepaymentMode>(
-    initialMeta.goldRepaymentMode
+    restoredDraft?.goldRepaymentMode || initialMeta.goldRepaymentMode
   );
-  const [goldMaturityDate, setGoldMaturityDate] = useState<string>(initialMeta.goldMaturityDate);
+  const [goldMaturityDate, setGoldMaturityDate] = useState<string>(
+    restoredDraft?.goldMaturityDate ?? initialMeta.goldMaturityDate
+  );
   const [handRepaymentType, setHandRepaymentType] = useState<HandLoanRepaymentType>(
-    initialMeta.handRepaymentType
+    restoredDraft?.handRepaymentType || initialMeta.handRepaymentType
   );
-  const [note, setNote] = useState<string>(initialMeta.freeNote);
+  const [stepUpValue, setStepUpValue] = useState<string>(
+    restoredDraft?.stepUpValue ?? initialMeta.stepUpValue
+  );
+  const [stepUpMode, setStepUpMode] = useState<StepUpMode>(
+    restoredDraft?.stepUpMode || initialMeta.stepUpMode
+  );
+  const [stepUpFrequency, setStepUpFrequency] = useState<StepUpFrequency>(
+    restoredDraft?.stepUpFrequency || initialMeta.stepUpFrequency
+  );
+  const [note, setNote] = useState<string>(restoredDraft?.note ?? initialMeta.freeNote);
 
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Auto-persist draft on every edit so switching apps never loses typed data
+  useEffect(() => {
+    saveAddLoanDraft({
+      editingLoanId: editingLoan?.id || null,
+      debtType,
+      loanName,
+      lender,
+      home,
+      borrower,
+      originalPrincipal,
+      currentOutstanding,
+      outstandingTouched,
+      interestRate,
+      monthlyEmi,
+      emiDay,
+      startDate,
+      tenureMonths,
+      status,
+      rateType,
+      vehicleInfo,
+      purpose,
+      noCostEmi,
+      merchantItem,
+      jewelWeightGrams,
+      goldRepaymentMode,
+      goldMaturityDate,
+      handRepaymentType,
+      stepUpValue,
+      stepUpMode,
+      stepUpFrequency,
+      note,
+    });
+  }, [
+    editingLoan?.id,
+    debtType,
+    loanName,
+    lender,
+    home,
+    borrower,
+    originalPrincipal,
+    currentOutstanding,
+    outstandingTouched,
+    interestRate,
+    monthlyEmi,
+    emiDay,
+    startDate,
+    tenureMonths,
+    status,
+    rateType,
+    vehicleInfo,
+    purpose,
+    noCostEmi,
+    merchantItem,
+    jewelWeightGrams,
+    goldRepaymentMode,
+    goldMaturityDate,
+    handRepaymentType,
+    stepUpValue,
+    stepUpMode,
+    stepUpFrequency,
+    note,
+  ]);
+
+  const handleExplicitClose = () => {
+    clearAddLoanDraft();
+    onClose();
+  };
+
   useBackHandler(true, () => {
     triggerHaptic('stepBack');
-    onClose();
+    handleExplicitClose();
   });
 
   const ui = DEBT_TYPE_UI[debtType];
   const isCreditCard = debtType === 'Credit Card EMI';
+  const isHandLoan = debtType === 'Informal / Hand Loan';
+  const isStepUpHandLoan = isHandLoan && handRepaymentType === 'Step-Up EMI';
+  const isFlexibleHandLoan = isHandLoan && handRepaymentType === 'Flexible / Random Amount';
 
   const creditCardRateInfo = useMemo(
     () => resolveCreditCardAutoRate(lender || loanName, noCostEmi),
@@ -335,23 +486,41 @@ export function AddLoanModal({
     const totalLimit = parseFloat(originalPrincipal);
     const availLimit = parseFloat(currentOutstanding);
     if (!Number.isFinite(totalLimit) || totalLimit <= 0) return null;
-    const safeAvail = Number.isFinite(availLimit) && availLimit >= 0 ? Math.min(availLimit, totalLimit) : totalLimit;
+    const safeAvail =
+      Number.isFinite(availLimit) && availLimit >= 0 ? Math.min(availLimit, totalLimit) : totalLimit;
     const used = Math.max(0, Math.round((totalLimit - safeAvail) * 100) / 100);
     const utilization = (used / totalLimit) * 100;
     return { totalLimit, availLimit: safeAvail, used, utilization };
   }, [isCreditCard, originalPrincipal, currentOutstanding]);
 
+  // Live Step-Up EMI schedule preview for Informal / Hand Loan
+  const stepUpPreview = useMemo(() => {
+    if (!isStepUpHandLoan) return null;
+    const base = parseFloat(monthlyEmi);
+    const inc = parseFloat(stepUpValue);
+    if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(inc) || inc <= 0) return null;
+    const step2 =
+      stepUpMode === 'PERCENT' ? Math.round(base * (1 + inc / 100)) : Math.round(base + inc);
+    const step3 =
+      stepUpMode === 'PERCENT' ? Math.round(step2 * (1 + inc / 100)) : Math.round(step2 + inc);
+    const unit =
+      stepUpFrequency === 'Quarterly'
+        ? 'Q'
+        : stepUpFrequency === 'Every 6 Months'
+          ? 'H'
+          : 'Yr ';
+    return `${unit}1: ${formatINR(base)} → ${unit}2: ${formatINR(step2)} → ${unit}3: ${formatINR(step3)}/mo`;
+  }, [isStepUpHandLoan, monthlyEmi, stepUpValue, stepUpMode, stepUpFrequency]);
+
   // Fields hidden per Debt Type
-  const hideInterestInput = isCreditCard; // Credit Card calculates interest rate automatically from card terms
+  const hideInterestInput = isCreditCard;
   const hideMonthlyEmi =
     isCreditCard ||
     (debtType === 'Gold Loan' && goldRepaymentMode === 'Bullet at Maturity') ||
-    (debtType === 'Informal / Hand Loan' && handRepaymentType === 'Flexible / Lump Sum');
+    isFlexibleHandLoan;
 
   const hideEmiDay = hideMonthlyEmi;
-  const hideTenure =
-    isCreditCard ||
-    (debtType === 'Informal / Hand Loan' && handRepaymentType === 'Flexible / Lump Sum');
+  const hideTenure = isCreditCard || isFlexibleHandLoan;
 
   const handleSelectDebtType = (nextType: DebtType) => {
     triggerHaptic('selection');
@@ -405,6 +574,14 @@ export function AddLoanModal({
       if (goldMaturityDate) parts.push(`Maturity: ${formatDateDDMMYYYY(goldMaturityDate)}`);
     } else if (debtType === 'Informal / Hand Loan') {
       parts.push(`Repayment: ${handRepaymentType}`);
+      if (handRepaymentType === 'Step-Up EMI') {
+        const inc = parseFloat(stepUpValue);
+        if (Number.isFinite(inc) && inc > 0) {
+          const stepLabel =
+            stepUpMode === 'PERCENT' ? `+${inc}%` : `+${formatINR(inc)}`;
+          parts.push(`Step-Up: ${stepLabel} ${stepUpFrequency}`);
+        }
+      }
     }
 
     if (note.trim()) {
@@ -458,12 +635,10 @@ export function AddLoanModal({
     setIsSaving(true);
     triggerHaptic('saveSuccess');
 
-    // For Credit Card: store Total Credit Limit in originalPrincipal and Used Balance (Total - Available) in currentOutstanding
     const computedOutstanding = isCreditCard
       ? Math.max(0, Math.round((origNum - secondNum) * 100) / 100)
       : Math.round(secondNum * 100) / 100;
 
-    // Credit cards remain Active even when used balance is ₹0 (available limit == total limit) unless user marks Closed
     const resolvedStatus: DebtStatus = isCreditCard
       ? status
       : computedOutstanding <= 0
@@ -497,6 +672,7 @@ export function AddLoanModal({
 
     try {
       await onSave(record, isEdit);
+      clearAddLoanDraft();
       onClose();
     } finally {
       setIsSaving(false);
@@ -529,7 +705,7 @@ export function AddLoanModal({
           type="button"
           onClick={() => {
             triggerHaptic('selection');
-            onClose();
+            handleExplicitClose();
           }}
           aria-label="Close"
           className="min-h-[44px] min-w-[44px] -mr-2 rounded-full flex items-center justify-center text-m3-on-surface-variant hover:bg-m3-surface-high cursor-pointer"
@@ -799,32 +975,115 @@ export function AddLoanModal({
             </div>
           )}
 
-          {debtType === 'Informal / Hand Loan' && (
-            <div className="space-y-2 p-3.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/50">
-              <span className="block text-xs font-bold text-m3-on-surface-variant">
-                Repayment Type
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {(['Flexible / Lump Sum', 'Monthly Installment'] as HandLoanRepaymentType[]).map(
-                  (mode) => (
+          {isHandLoan && (
+            <div className="space-y-3 p-3.5 rounded-2xl bg-m3-surface-low border border-m3-outline-variant/50">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-bold text-m3-on-surface-variant">
+                  Repayment Style
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { value: 'Flexible / Random Amount', label: 'Flexible / Random' },
+                      { value: 'Step-Up EMI', label: 'Step-Up EMI' },
+                      { value: 'Fixed Monthly', label: 'Fixed Monthly' },
+                    ] as Array<{ value: HandLoanRepaymentType; label: string }>
+                  ).map((opt) => (
                     <button
-                      key={mode}
+                      key={opt.value}
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection');
-                        setHandRepaymentType(mode);
+                        setHandRepaymentType(opt.value);
                       }}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-display font-bold transition-all cursor-pointer border ${
-                        handRepaymentType === mode
+                      className={`min-h-[40px] px-2 py-1.5 rounded-xl text-[11px] font-display font-bold transition-all cursor-pointer border leading-tight ${
+                        handRepaymentType === opt.value
                           ? 'bg-m3-primary text-m3-on-primary border-m3-primary'
                           : 'bg-m3-surface border-m3-outline-variant/65 text-m3-on-surface'
                       }`}
                     >
-                      {mode}
+                      {opt.label}
                     </button>
-                  )
+                  ))}
+                </div>
+                {isFlexibleHandLoan && (
+                  <p className="text-[11px] text-m3-on-surface-variant">
+                    Pay any random amount whenever convenient — no fixed EMI required.
+                  </p>
                 )}
               </div>
+
+              {isStepUpHandLoan && (
+                <div className="space-y-2.5 pt-2 border-t border-m3-outline-variant/40">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="loan-stepup-val"
+                        className="block text-[11px] font-bold text-m3-on-surface-variant"
+                      >
+                        Step-Up Increase
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <input
+                          id="loan-stepup-val"
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={stepUpValue}
+                          onChange={(e) => setStepUpValue(e.target.value)}
+                          placeholder={stepUpMode === 'PERCENT' ? '10' : '2000'}
+                          className="w-full h-10 px-2.5 rounded-xl bg-m3-surface border border-m3-outline-variant text-sm font-bold tabular-nums text-m3-on-surface focus:outline-none focus:border-m3-primary"
+                        />
+                        <div className="inline-flex p-0.5 rounded-xl bg-m3-surface-container shrink-0">
+                          {(['INR', 'PERCENT'] as StepUpMode[]).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('selection');
+                                setStepUpMode(m);
+                              }}
+                              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                stepUpMode === m
+                                  ? 'bg-m3-primary text-m3-on-primary'
+                                  : 'text-m3-on-surface-variant'
+                              }`}
+                            >
+                              {m === 'INR' ? '₹' : '%'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="loan-stepup-freq"
+                        className="block text-[11px] font-bold text-m3-on-surface-variant"
+                      >
+                        Step-Up Frequency
+                      </label>
+                      <select
+                        id="loan-stepup-freq"
+                        value={stepUpFrequency}
+                        onChange={(e) => setStepUpFrequency(e.target.value as StepUpFrequency)}
+                        className="w-full h-10 px-2.5 rounded-xl bg-m3-surface border border-m3-outline-variant text-xs font-bold text-m3-on-surface focus:outline-none focus:border-m3-primary"
+                      >
+                        <option value="Quarterly">Quarterly</option>
+                        <option value="Every 6 Months">Every 6 Months</option>
+                        <option value="Yearly">Yearly</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {stepUpPreview && (
+                    <div className="px-3 py-2 rounded-xl bg-m3-primary-container/45 text-[11px] font-bold text-m3-on-primary-container flex items-center gap-1.5 tabular-nums">
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0 text-m3-primary" />
+                      <span className="truncate">{stepUpPreview}</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -930,9 +1189,11 @@ export function AddLoanModal({
             </div>
           )}
 
-          {/* Interest Rate & Conditional Monthly EMI (hidden for Credit Card) */}
+          {/* Interest Rate & Conditional Monthly EMI */}
           {(!hideInterestInput || !hideMonthlyEmi) && (
-            <div className={`grid gap-3 ${hideMonthlyEmi || hideInterestInput ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <div
+              className={`grid gap-3 ${hideMonthlyEmi || hideInterestInput ? 'grid-cols-1' : 'grid-cols-2'}`}
+            >
               {!hideInterestInput && (
                 <div className="space-y-1.5">
                   <label htmlFor="loan-rate" className="block text-xs font-bold text-m3-on-surface-variant">
@@ -947,7 +1208,7 @@ export function AddLoanModal({
                     value={interestRate}
                     onChange={(e) => setInterestRate(e.target.value)}
                     placeholder={
-                      debtType === 'Informal / Hand Loan'
+                      isHandLoan
                         ? '0 (interest-free)'
                         : debtType === 'Home Loan'
                           ? 'e.g., 8.50'
@@ -961,7 +1222,7 @@ export function AddLoanModal({
               {!hideMonthlyEmi && (
                 <div className="space-y-1.5">
                   <label htmlFor="loan-emi" className="block text-xs font-bold text-m3-on-surface-variant">
-                    {ui.emiLabel}
+                    {isStepUpHandLoan ? 'Starting Monthly EMI (₹)' : ui.emiLabel}
                   </label>
                   <input
                     id="loan-emi"
@@ -970,7 +1231,7 @@ export function AddLoanModal({
                     min="0"
                     value={monthlyEmi}
                     onChange={(e) => setMonthlyEmi(e.target.value)}
-                    placeholder="12500"
+                    placeholder={isStepUpHandLoan ? '5000' : '12500'}
                     className="w-full h-11 px-3 rounded-xl bg-m3-surface border border-m3-outline-variant text-sm font-bold tabular-nums text-m3-on-surface placeholder:text-m3-outline focus:outline-none focus:border-m3-primary"
                   />
                 </div>
@@ -978,14 +1239,10 @@ export function AddLoanModal({
             </div>
           )}
 
-          {/* Conditional EMI Day, Tenure / Remaining Installments, Status */}
+          {/* Conditional EMI Day, Tenure, Status */}
           <div
             className={`grid gap-2.5 ${
-              !hideEmiDay && !hideTenure
-                ? 'grid-cols-3'
-                : !hideEmiDay || !hideTenure
-                  ? 'grid-cols-2'
-                  : 'grid-cols-2'
+              !hideEmiDay && !hideTenure ? 'grid-cols-3' : 'grid-cols-2'
             }`}
           >
             {!hideEmiDay && (
@@ -1020,7 +1277,7 @@ export function AddLoanModal({
                   max="600"
                   value={tenureMonths}
                   onChange={(e) => setTenureMonths(e.target.value)}
-                  placeholder="60"
+                  placeholder="24"
                   className="w-full h-11 px-2.5 rounded-xl bg-m3-surface border border-m3-outline-variant text-sm font-bold tabular-nums text-m3-on-surface focus:outline-none focus:border-m3-primary"
                 />
               </div>
@@ -1091,7 +1348,7 @@ export function AddLoanModal({
         <footer className="shrink-0 p-4 border-t border-m3-outline-variant/45 bg-m3-bg flex items-center gap-3">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleExplicitClose}
             className="h-[50px] px-5 rounded-full bg-m3-surface-container text-m3-on-surface font-display text-sm font-semibold cursor-pointer"
           >
             Cancel
