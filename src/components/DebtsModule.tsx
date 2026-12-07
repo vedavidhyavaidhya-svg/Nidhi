@@ -638,6 +638,7 @@ export function DebtsModule({
       {loanModalOpen && (!editingLoanId || editingLoan !== null) && (
         <AddLoanModal
           homes={homes}
+          existingDebts={debts}
           editingLoan={editingLoan}
           onClose={closeAddLoanModal}
           onSave={async (loan, isEdit) => {
@@ -650,6 +651,7 @@ export function DebtsModule({
       {paymentModalState.open && activeLoansForPayment.length > 0 && (
         <DebtPaymentWizard
           activeLoans={activeLoansForPayment}
+          existingPayments={debtPayments}
           initialLoanId={paymentModalState.loanId}
           initialPaymentType={paymentModalState.paymentType}
           loggedBy={userName}

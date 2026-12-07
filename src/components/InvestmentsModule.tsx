@@ -541,6 +541,7 @@ export function InvestmentsModule({
         <InvestmentWizard
           homes={homes}
           existingHoldings={fullPortfolio.holdings}
+          existingInvestments={investments}
           loggedBy={userName}
           prefill={wizardPrefill}
           onClose={() => {

@@ -49,6 +49,11 @@ import {
 } from './utils/appLock';
 import { invokeTopBackHandler, useBackStackCount } from './utils/backNavigation';
 import {
+  claimSaveSubmission,
+  completeSaveSubmission,
+  normalizeText,
+} from './utils/duplicateGuard';
+import {
   clearAllAdminSessionDrafts,
   clearAllSessionDrafts,
   clearAppActiveTimestamp,
@@ -1559,8 +1564,22 @@ export default function App() {
   }, [authStatus, cloudReady, runRecurringAutoGeneration]);
 
   const handleSaveExpense = () => {
-    if (!googleUser || numericAmount <= 0 || !draft.category || !draft.subCategory) {
+    if (!googleUser || savedRecord || numericAmount <= 0 || !draft.category || !draft.subCategory) {
       triggerHaptic('error');
+      return;
+    }
+
+    const submissionKey = [
+      'expense',
+      draft.date,
+      normalizeText(draft.home),
+      numericAmount.toFixed(2),
+      normalizeText(draft.category),
+      normalizeText(draft.subCategory),
+      draft.paymentMode,
+      normalizeText(draft.note),
+    ].join('|');
+    if (!claimSaveSubmission(submissionKey)) {
       return;
     }
 
@@ -1639,6 +1658,7 @@ export default function App() {
       `Added expense ${formatINR(newRecord.amount)}`,
       `${newRecord.subCategory} · ${newRecord.category} · ${newRecord.home} · ${newRecord.paymentMode}${newRecord.note ? ` · Note: "${newRecord.note}"` : ''} · ${formatEntryDateTime12Hour(newRecord)}`
     );
+    completeSaveSubmission(submissionKey, true);
     triggerHaptic('saveSuccess');
   };
 
@@ -3179,6 +3199,7 @@ export default function App() {
                   numericAmount={numericAmount}
                   baseSpend={baseSpend}
                   liveSpend={liveSpend}
+                  existingExpenses={expenses}
                   savedRecord={savedRecord}
                   onChangeNote={(note) => setDraft((prev) => ({ ...prev, note }))}
                   onEditStep={handleJumpToStep}

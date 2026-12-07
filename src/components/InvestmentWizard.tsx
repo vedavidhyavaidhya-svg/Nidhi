@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,6 +30,12 @@ import {
   type InvestmentRecord,
 } from '../types/expense';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  claimSaveSubmission,
+  completeSaveSubmission,
+  findDuplicateInvestments,
+  normalizeText,
+} from '../utils/duplicateGuard';
 import { formatDateDDMMYYYY, formatINR, formatRawINRDisplay, getLocalDateString } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -45,6 +51,7 @@ import {
   loadInvestmentWizardDraft,
   saveInvestmentWizardDraft,
 } from '../utils/sessionDrafts';
+import { DuplicateWarningBanner } from './DuplicateWarningBanner';
 
 export interface InvestmentWizardPrefill {
   action?: InvestmentAction;
@@ -63,6 +70,7 @@ export interface InvestmentWizardPrefill {
 interface InvestmentWizardProps {
   homes: HomeConfig[];
   existingHoldings: InvestmentHoldingSummary[];
+  existingInvestments?: InvestmentRecord[];
   loggedBy: string;
   prefill?: InvestmentWizardPrefill | null;
   onClose: () => void;
@@ -195,6 +203,7 @@ function estimateRdMaturity(
 export function InvestmentWizard({
   homes,
   existingHoldings,
+  existingInvestments = [],
   loggedBy,
   prefill,
   onClose,
@@ -291,6 +300,8 @@ export function InvestmentWizard({
   );
   const [note, setNote] = useState<string>(restoredDraft?.note ?? '');
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [awaitingDuplicateConfirm, setAwaitingDuplicateConfirm] = useState<boolean>(false);
+  const warningRef = useRef<HTMLDivElement | null>(null);
 
   // Persist wizard draft continuously so switching apps never loses progress
   useEffect(() => {
@@ -689,9 +700,46 @@ export function InvestmentWizard({
     goldWeightGrams,
   ]);
 
-  const handleSave = async () => {
+  const duplicateMatches = useMemo(
+    () =>
+      findDuplicateInvestments(existingInvestments, {
+        date,
+        home,
+        assetClass,
+        schemeName,
+        action,
+        amount: numericAmount,
+      }),
+    [existingInvestments, date, home, assetClass, schemeName, action, numericAmount]
+  );
+
+  useEffect(() => {
+    setAwaitingDuplicateConfirm(false);
+  }, [date, home, assetClass, schemeName, action, numericAmount]);
+
+  const handleSave = async (bypassDuplicateCheck = false) => {
     if (!canAdvanceStep1 || !canAdvanceStep2 || !canAdvanceStep3 || isSaving) return;
+
+    if (!bypassDuplicateCheck && duplicateMatches.length > 0 && !awaitingDuplicateConfirm) {
+      triggerHaptic('error');
+      setAwaitingDuplicateConfirm(true);
+      warningRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    const submissionKey = [
+      'investment',
+      date,
+      normalizeText(home),
+      normalizeText(schemeName),
+      action,
+      numericAmount.toFixed(2),
+      normalizeText(note),
+    ].join('|');
+    if (!claimSaveSubmission(submissionKey)) return;
+
     setIsSaving(true);
+    setAwaitingDuplicateConfirm(false);
     triggerHaptic('saveSuccess');
 
     const includeSipDay =
@@ -725,11 +773,14 @@ export function InvestmentWizard({
       createdAt: combineDateAndTimeToISO(date, time12h),
     };
 
+    let succeeded = false;
     try {
       await onSave(record);
+      succeeded = true;
       clearInvestmentWizardDraft();
       onClose();
     } finally {
+      completeSaveSubmission(submissionKey, succeeded);
       setIsSaving(false);
     }
   };
@@ -1718,6 +1769,22 @@ export function InvestmentWizard({
       {step === 4 && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+            {duplicateMatches.length > 0 && (
+              <div ref={warningRef}>
+                <DuplicateWarningBanner
+                  matches={duplicateMatches}
+                  entityLabel="investment"
+                  awaitingConfirm={awaitingDuplicateConfirm}
+                  onCancel={() => {
+                    triggerHaptic('selection');
+                    setAwaitingDuplicateConfirm(false);
+                  }}
+                  onSaveAnyway={() => void handleSave(true)}
+                  isSaving={isSaving}
+                />
+              </div>
+            )}
+
             {/* Receipt Card */}
             <section className="rounded-[26px] bg-m3-surface border border-m3-outline-variant/60 overflow-hidden">
               <div className="p-4 bg-m3-primary-container/45 flex items-center justify-between gap-3">
@@ -1881,7 +1948,7 @@ export function InvestmentWizard({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => void handleSave()}
+              onClick={() => void handleSave(false)}
               className="flex-1 h-[52px] rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-base font-bold inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60"
             >
               {isSaving ? (
@@ -1889,7 +1956,13 @@ export function InvestmentWizard({
               ) : (
                 <Check className="w-5 h-5" strokeWidth={2.5} />
               )}
-              <span>{isSaving ? 'Saving...' : 'Save Investment'}</span>
+              <span>
+                {isSaving
+                  ? 'Saving...'
+                  : awaitingDuplicateConfirm
+                    ? 'Save Anyway'
+                    : 'Save Investment'}
+              </span>
             </button>
           </footer>
         </div>

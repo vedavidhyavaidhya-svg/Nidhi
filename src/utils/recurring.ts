@@ -144,10 +144,8 @@ export function generateDueRecurringExpenses(
       );
 
       if (!alreadyInLedger) {
-        const id =
-          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-            ? crypto.randomUUID()
-            : `rec_exp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const safeRuleKey = rule.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const id = `rec_${safeRuleKey}_${monthKey}`;
 
         const noteParts: string[] = [];
         if (rule.title.trim() && rule.title.trim().toLowerCase() !== rule.subCategory.trim().toLowerCase()) {

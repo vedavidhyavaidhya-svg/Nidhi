@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpenText,
@@ -9,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ExpenseRecord, LoggerName, WizardDraft, WizardStep } from '../types/expense';
+import { findDuplicateExpenses } from '../utils/duplicateGuard';
 import {
   formatDateDDMMYYYY,
   formatEntryDateTime12Hour,
@@ -17,6 +19,7 @@ import {
 } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import { formatOrdinalDay } from '../utils/recurring';
+import { DuplicateWarningBanner } from './DuplicateWarningBanner';
 
 const QUICK_NOTE_SUGGESTIONS = ['Weekly stock-up', 'Monthly bill', 'Guest visit', 'Urgent'];
 
@@ -26,6 +29,7 @@ interface StepReviewProps {
   numericAmount: number;
   baseSpend: HomeSpendSummary;
   liveSpend: HomeSpendSummary;
+  existingExpenses: ExpenseRecord[];
   savedRecord: ExpenseRecord | null;
   onChangeNote: (note: string) => void;
   onEditStep: (step: WizardStep) => void;
@@ -41,6 +45,7 @@ export function StepReview({
   numericAmount,
   baseSpend,
   liveSpend,
+  existingExpenses,
   savedRecord,
   onChangeNote,
   onEditStep,
@@ -49,6 +54,41 @@ export function StepReview({
   onLogAnother,
   onOpenLedger,
 }: StepReviewProps) {
+  const [awaitingDuplicateConfirm, setAwaitingDuplicateConfirm] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const warningRef = useRef<HTMLDivElement | null>(null);
+
+  const duplicateMatches = useMemo(
+    () =>
+      savedRecord
+        ? []
+        : findDuplicateExpenses(existingExpenses, {
+            date: draft.date,
+            home: draft.home,
+            amount: numericAmount,
+            category: draft.category || '',
+            subCategory: draft.subCategory,
+          }),
+    [savedRecord, existingExpenses, draft.date, draft.home, numericAmount, draft.category, draft.subCategory]
+  );
+
+  useEffect(() => {
+    setAwaitingDuplicateConfirm(false);
+    setIsSubmitting(false);
+  }, [draft.date, draft.home, numericAmount, draft.category, draft.subCategory, savedRecord?.id]);
+
+  const handleTriggerSave = (bypassDuplicateCheck = false) => {
+    if (isSubmitting || savedRecord) return;
+    if (!bypassDuplicateCheck && duplicateMatches.length > 0 && !awaitingDuplicateConfirm) {
+      triggerHaptic('error');
+      setAwaitingDuplicateConfirm(true);
+      warningRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    setIsSubmitting(true);
+    setAwaitingDuplicateConfirm(false);
+    onSave();
+  };
   // Post-Save Confirmation View
   if (savedRecord) {
     return (
@@ -135,6 +175,23 @@ export function StepReview({
             Check details or add an optional note before saving to the ledger.
           </p>
         </div>
+
+        {/* Inline Pre-Save Duplicate Warning */}
+        {duplicateMatches.length > 0 && (
+          <div ref={warningRef}>
+            <DuplicateWarningBanner
+              matches={duplicateMatches}
+              entityLabel="expense"
+              awaitingConfirm={awaitingDuplicateConfirm}
+              onCancel={() => {
+                triggerHaptic('selection');
+                setAwaitingDuplicateConfirm(false);
+              }}
+              onSaveAnyway={() => handleTriggerSave(true)}
+              isSaving={isSubmitting}
+            />
+          </div>
+        )}
 
         {/* Clean Single-Elevation Material Summary Card */}
         <div className="rounded-[28px] bg-m3-surface border border-m3-outline-variant/55 overflow-hidden">
@@ -302,11 +359,18 @@ export function StepReview({
 
         <button
           type="button"
-          onClick={onSave}
-          className="flex-1 h-[52px] rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-base font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all shadow-sm cursor-pointer"
+          disabled={isSubmitting}
+          onClick={() => handleTriggerSave(false)}
+          className="flex-1 h-[52px] rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-base font-bold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all shadow-sm cursor-pointer disabled:opacity-60"
         >
           <Check className="w-5 h-5" strokeWidth={2.6} />
-          <span>Save to Ledger</span>
+          <span>
+            {isSubmitting
+              ? 'Saving...'
+              : awaitingDuplicateConfirm
+                ? 'Save Anyway'
+                : 'Save to Ledger'}
+          </span>
         </button>
       </div>
     </div>

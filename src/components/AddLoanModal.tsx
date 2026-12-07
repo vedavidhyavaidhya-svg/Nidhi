@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Landmark, Sparkles, TrendingUp, X } from 'lucide-react';
 import {
   DEBT_BORROWERS,
@@ -9,6 +9,12 @@ import {
   type HomeConfig,
 } from '../types/expense';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  claimSaveSubmission,
+  completeSaveSubmission,
+  findDuplicateLoans,
+  normalizeText,
+} from '../utils/duplicateGuard';
 import { formatDateDDMMYYYY, formatINR, getLocalDateString } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import { createUuid } from '../utils/portfolioMath';
@@ -17,9 +23,11 @@ import {
   loadAddLoanDraft,
   saveAddLoanDraft,
 } from '../utils/sessionDrafts';
+import { DuplicateWarningBanner } from './DuplicateWarningBanner';
 
 interface AddLoanModalProps {
   homes: HomeConfig[];
+  existingDebts?: DebtRecord[];
   editingLoan?: DebtRecord | null;
   onClose: () => void;
   onSave: (loan: DebtRecord, isEdit: boolean) => Promise<void> | void;
@@ -279,12 +287,15 @@ const DEBT_TYPE_UI: Record<
 
 export function AddLoanModal({
   homes,
+  existingDebts = [],
   editingLoan,
   onClose,
   onSave,
 }: AddLoanModalProps) {
   const isEdit = Boolean(editingLoan);
   const initialMeta = useMemo(() => parseDebtNoteMeta(editingLoan), [editingLoan]);
+  const [awaitingDuplicateConfirm, setAwaitingDuplicateConfirm] = useState(false);
+  const warningRef = useRef<HTMLDivElement | null>(null);
 
   // Restore saved in-progress draft if it matches the same create/edit session
   const restoredDraft = useMemo(() => {
@@ -591,8 +602,25 @@ export function AddLoanModal({
     return parts.join(' | ');
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const duplicateMatches = useMemo(
+    () =>
+      findDuplicateLoans(existingDebts, {
+        editingLoanId: editingLoan?.id ?? null,
+        loanName,
+        lender,
+        debtType,
+        home,
+        originalPrincipal: parseFloat(originalPrincipal) || 0,
+      }),
+    [existingDebts, editingLoan?.id, loanName, lender, debtType, home, originalPrincipal]
+  );
+
+  useEffect(() => {
+    setAwaitingDuplicateConfirm(false);
+  }, [loanName, lender, debtType, home, originalPrincipal]);
+
+  const executeSave = async (bypassDuplicateCheck = false) => {
+    if (isSaving) return;
     setError(null);
 
     const origNum = parseFloat(originalPrincipal);
@@ -632,7 +660,26 @@ export function AddLoanModal({
       return;
     }
 
+    if (!bypassDuplicateCheck && duplicateMatches.length > 0 && !awaitingDuplicateConfirm) {
+      triggerHaptic('error');
+      setAwaitingDuplicateConfirm(true);
+      warningRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    const submissionKey = [
+      'loan',
+      isEdit ? editingLoan?.id : 'new',
+      debtType,
+      normalizeText(loanName),
+      normalizeText(lender),
+      normalizeText(home),
+      origNum.toFixed(2),
+    ].join('|');
+    if (!claimSaveSubmission(submissionKey)) return;
+
     setIsSaving(true);
+    setAwaitingDuplicateConfirm(false);
     triggerHaptic('saveSuccess');
 
     const computedOutstanding = isCreditCard
@@ -670,13 +717,21 @@ export function AddLoanModal({
       createdAt: editingLoan?.createdAt || new Date().toISOString(),
     };
 
+    let succeeded = false;
     try {
       await onSave(record, isEdit);
+      succeeded = true;
       clearAddLoanDraft();
       onClose();
     } finally {
+      completeSaveSubmission(submissionKey, succeeded);
       setIsSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSave(false);
   };
 
   return (
@@ -719,6 +774,22 @@ export function AddLoanModal({
           {error && (
             <div className="p-3 rounded-2xl bg-m3-error-container text-m3-error text-xs font-semibold">
               {error}
+            </div>
+          )}
+
+          {duplicateMatches.length > 0 && (
+            <div ref={warningRef}>
+              <DuplicateWarningBanner
+                matches={duplicateMatches}
+                entityLabel="loan"
+                awaitingConfirm={awaitingDuplicateConfirm}
+                onCancel={() => {
+                  triggerHaptic('selection');
+                  setAwaitingDuplicateConfirm(false);
+                }}
+                onSaveAnyway={() => void executeSave(true)}
+                isSaving={isSaving}
+              />
             </div>
           )}
 
@@ -1359,7 +1430,15 @@ export function AddLoanModal({
             className="flex-1 h-[50px] rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
           >
             <Check className="w-4 h-4" strokeWidth={2.5} />
-            <span>{isSaving ? 'Saving...' : isEdit ? 'Save Loan Changes' : 'Save Loan'}</span>
+            <span>
+              {isSaving
+                ? 'Saving...'
+                : awaitingDuplicateConfirm
+                  ? 'Save Anyway'
+                  : isEdit
+                    ? 'Save Loan Changes'
+                    : 'Save Loan'}
+            </span>
           </button>
         </footer>
       </form>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +18,12 @@ import {
   type DebtRecord,
 } from '../types/expense';
 import { useBackHandler } from '../utils/backNavigation';
+import {
+  claimSaveSubmission,
+  completeSaveSubmission,
+  findDuplicateDebtPayments,
+  normalizeText,
+} from '../utils/duplicateGuard';
 import { formatDateDDMMYYYY, formatINR, formatRawINRDisplay, getLocalDateString } from '../utils/finance';
 import { triggerHaptic } from '../utils/haptics';
 import {
@@ -33,9 +39,11 @@ import {
   loadDebtPaymentDraft,
   saveDebtPaymentDraft,
 } from '../utils/sessionDrafts';
+import { DuplicateWarningBanner } from './DuplicateWarningBanner';
 
 interface DebtPaymentWizardProps {
   activeLoans: DebtRecord[];
+  existingPayments?: DebtPaymentRecord[];
   initialLoanId?: string;
   initialPaymentType?: DebtPaymentType;
   loggedBy: string;
@@ -52,12 +60,15 @@ const KEYPAD_KEYS = [
 
 export function DebtPaymentWizard({
   activeLoans,
+  existingPayments = [],
   initialLoanId,
   initialPaymentType = 'Regular EMI',
   loggedBy,
   onClose,
   onSave,
 }: DebtPaymentWizardProps) {
+  const [awaitingDuplicateConfirm, setAwaitingDuplicateConfirm] = useState(false);
+  const warningRef = useRef<HTMLDivElement | null>(null);
   const restoredDraft = useMemo(() => {
     const saved = loadDebtPaymentDraft();
     if (!saved) return null;
@@ -239,9 +250,43 @@ export function DebtPaymentWizard({
         ? 'text-4xl'
         : 'text-[2.9rem]';
 
-  const handleSave = async () => {
+  const duplicateMatches = useMemo(
+    () =>
+      findDuplicateDebtPayments(existingPayments, {
+        loanId: selectedLoan?.id || '',
+        date,
+        totalPaid: numericTotal,
+        paymentType,
+      }),
+    [existingPayments, selectedLoan?.id, date, numericTotal, paymentType]
+  );
+
+  useEffect(() => {
+    setAwaitingDuplicateConfirm(false);
+  }, [selectedLoan?.id, date, numericTotal, paymentType]);
+
+  const handleSave = async (bypassDuplicateCheck = false) => {
     if (!selectedLoan || numericTotal <= 0 || isSaving) return;
+
+    if (!bypassDuplicateCheck && duplicateMatches.length > 0 && !awaitingDuplicateConfirm) {
+      triggerHaptic('error');
+      setAwaitingDuplicateConfirm(true);
+      warningRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    const submissionKey = [
+      'debt_payment',
+      selectedLoan.id,
+      date,
+      paymentType,
+      numericTotal.toFixed(2),
+      normalizeText(note),
+    ].join('|');
+    if (!claimSaveSubmission(submissionKey)) return;
+
     setIsSaving(true);
+    setAwaitingDuplicateConfirm(false);
     triggerHaptic('saveSuccess');
 
     const effectivePrincipal =
@@ -279,11 +324,14 @@ export function DebtPaymentWizard({
       createdAt: combineDateAndTimeToISO(date, time12h),
     };
 
+    let succeeded = false;
     try {
       await onSave(payment, updatedLoan);
+      succeeded = true;
       clearDebtPaymentDraft();
       onClose();
     } finally {
+      completeSaveSubmission(submissionKey, succeeded);
       setIsSaving(false);
     }
   };
@@ -620,6 +668,22 @@ export function DebtPaymentWizard({
       {step === 3 && selectedLoan && (
         <div className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+            {duplicateMatches.length > 0 && (
+              <div ref={warningRef}>
+                <DuplicateWarningBanner
+                  matches={duplicateMatches}
+                  entityLabel="payment"
+                  awaitingConfirm={awaitingDuplicateConfirm}
+                  onCancel={() => {
+                    triggerHaptic('selection');
+                    setAwaitingDuplicateConfirm(false);
+                  }}
+                  onSaveAnyway={() => void handleSave(true)}
+                  isSaving={isSaving}
+                />
+              </div>
+            )}
+
             {/* Payment Summary Card */}
             <section className="rounded-[24px] bg-m3-surface border border-m3-outline-variant/60 overflow-hidden">
               <div className="p-4 bg-m3-primary-container/45">
@@ -769,11 +833,17 @@ export function DebtPaymentWizard({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => void handleSave()}
+              onClick={() => void handleSave(false)}
               className="flex-1 h-[52px] rounded-full bg-m3-primary hover:bg-m3-primary-hover text-m3-on-primary font-display text-base font-bold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
             >
               <Check className="w-5 h-5" strokeWidth={2.5} />
-              <span>{isSaving ? 'Saving...' : 'Save Payment'}</span>
+              <span>
+                {isSaving
+                  ? 'Saving...'
+                  : awaitingDuplicateConfirm
+                    ? 'Save Anyway'
+                    : 'Save Payment'}
+              </span>
             </button>
           </footer>
         </div>
